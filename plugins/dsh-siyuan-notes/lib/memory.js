@@ -476,6 +476,32 @@ export function buildCatalogStatement(input) {
 }
 
 /**
+ * 全库计数语句：类型 × 状态分组。
+ *
+ * `list()` 只给一页（最多 200 条）。拿它数目录，等于把「最新 200 条里的条数」当成全库条数：
+ * 2026-11-22 在 495 条的真实库上实测，目录说「事实 93 · 决策 32 · 状态 26」，全库其实是
+ * 223 / 61 / 81——状态少报 3 倍，而状态正是常驻注入最看重的那一类。
+ *
+ * 计数必须与列表同源（同一个 `memoryFilters`），否则「同范围」会飘：筛选条件写错时
+ * 目录数字会变成另一个范围的真值，比少报更难发现。
+ *
+ * @param {{ box: string, scope?: any }} input
+ * @returns {string}
+ */
+export function buildCountStatement(input) {
+  return [
+    "SELECT t.value AS type, s.value AS status, COUNT(*) AS n",
+    "FROM blocks b",
+    `JOIN attributes t ON t.block_id = b.id AND t.name = ${sqlString(MEMORY_ATTRS.type)}`,
+    `JOIN attributes p ON p.block_id = b.id AND p.name = ${sqlString(MEMORY_ATTRS.project)}`,
+    `JOIN attributes s ON s.block_id = b.id AND s.name = ${sqlString(MEMORY_ATTRS.status)}`,
+    `WHERE b.box = ${sqlString(input.box)}`,
+    ...memoryFilters(input),
+    "GROUP BY t.value, s.value;",
+  ].join("\n");
+}
+
+/**
  * 批量取条目全文（含属性）。
  *
  * 用 `IN (...)` 一次取完，避免 N 次往返。id 已经过校验，这里仍逐个转义。
@@ -582,6 +608,13 @@ const RECALL_POOL_LIMIT = 12;
 const MIN_TRUNCATED_BODY = 50;
 /** 元数据奖励：项目名/主题出现在用户这句话里时的加分。 */
 const RECALL_META_BONUS = 3;
+/**
+ * 当前项目加分：命中词元相同的情况下，本项目的条目优先于全局（`*`）条目。
+ *
+ * v11 之前这个偏好是靠候选池的 ORDER BY 实现的（当前项目排最前），但那等于用时间序截断；
+ * 现在池子按相关度取，偏好下沉成排序加分——两个诉求不必互相牺牲。
+ */
+const RECALL_PROJECT_BONUS = 2;
 /** 没有标识符命中时，中文词元要凑够的总分。 */
 const RECALL_MIN_SCORE = 3;
 const RECALL_GENERIC_WORDS = new Set(['windows', 'win32', 'linux', 'darwin', 'html', 'json', 'yaml', 'profile', 'cordis', 'patch', 'config', 'setting', 'settings', 'file', 'files', 'dir', 'dirs', 'code', 'test', 'tests', 'work', 'workspace', 'project', 'projects', 'error', 'errors', 'bug', 'bugs', 'api', 'app', 'node', 'module', 'import', 'export']);
@@ -1631,7 +1664,13 @@ export function createMemoryStore(options) {
     const notebook = await resolveNotebook(requestOptions);
     if (notebook) {
       const expression = terms.map(term => `"${term.text.replaceAll('"', '""')}"`).join(' OR ');
-      const rows = await query(buildFtsSearchStatement({ box: notebook, expression, status: 'active', scope: input.scope, limit: MEMORY_LIMITS.maxSearchLimit }), requestOptions);
+      // v11：候选池必须按相关度取。
+      // 这些二元组是 OR 关系，在真实库上动辄命中 80–190 条，而池子只有 25 条名额：
+      // 按「当前项目 + 时间」取，等于只用最新 25 条参与打分，更相关但更早的条目**永远**
+      // 打不上分。2026-11-22 实测 12 句真实用户话，12 句候选池被时间序截断、5 句的最相关
+      // 条目不在池内（那 5 句是必然漏召回）；同一表达式改成 ORDER BY rank，目标条目直接是 #1。
+      // 项目偏好没有丢：它改在打分阶段作为加分项（见下面的 RECALL_PROJECT_BONUS）。
+      const rows = await query(buildFtsSearchStatement({ box: notebook, expression, status: 'active', scope: input.scope, limit: MEMORY_LIMITS.maxSearchLimit, ranked: true }), requestOptions);
       for (const row of rows) if (!pool.has(row.id)) pool.set(row.id, { ...row, body: readableMemory(row.markdown || row.content) });
     }
     const scored = [];
@@ -1644,7 +1683,13 @@ export function createMemoryStore(options) {
       const meta = [entry.project, entry.topic].filter(value => typeof value === 'string' && value.trim() !== '' && value !== '*').map(value => value.trim().toLowerCase());
       if (meta.some(value => value.length >= 3 && source.includes(value))) score += RECALL_META_BONUS;
       // 门槛：至少一个标识符命中，或中文词元总分够 3。单靠一个普通二元组不再算相关。
+      // 阈值必须只由**词元证据**决定：把下面的项目加分算进来，会让「只命中一个普通二元组」
+      // 的条目靠 1+2 过线，等于用偏好换准确率。
       if (!hits.some(term => term.weight >= 2) && score < RECALL_MIN_SCORE) continue;
+      // 当前项目加分：候选池改按 rank 取之后，池子里可能混进全局（`*`）条目；
+      // 同一句话命中时，本项目的那条更可能是要的那条。只影响排序，不影响入选。
+      const current = input.scope?.project;
+      if (typeof current === 'string' && current !== '' && current !== '*' && entry.project === current) score += RECALL_PROJECT_BONUS;
       scored.push({ score, entry });
     }
     scored.sort((a, b) => b.score - a.score || String(b.entry.created).localeCompare(String(a.entry.created)));
@@ -1677,6 +1722,36 @@ export function createMemoryStore(options) {
       if (Object.hasOwn(counts, status)) counts[status] = Number(row.n) || 0;
     }
     return { ok: true, value: counts };
+  }
+
+  /**
+   * 全库「类型 × 状态」计数，给常驻注入的目录行用。
+   *
+   * 目录行是每个新会话第一屏的「库存」，必须是全库真值：`list()` 的 200 条窗口在真实库上
+   * 会把状态少报 3 倍（93/32/26 vs 223/61/81）。计数和列表用同一套 `memoryFilters`，
+   * 保证「同范围」；查询不可用或内核没按预期返回时回 `null`，调用方退回窗口计数并照旧标注。
+   *
+   * @param {{ scope?: any }} [input]
+   * @returns {Promise<{ ok: true, value: Record<string, Record<string, number>> | null }>}
+   */
+  async function typeCounts(input = {}) {
+    const notebook = await resolveNotebook();
+    if (!notebook) return { ok: true, value: null };
+    const rows = await query(buildCountStatement({ box: notebook, scope: input.scope }));
+    const table = {};
+    let total = 0;
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const type = String(row?.type ?? '');
+      const status = String(row?.status ?? '');
+      const n = Number(row?.n);
+      if (type === '' || status === '' || !Number.isFinite(n) || n <= 0) continue;
+      (table[status] ??= {})[type] = n;
+      total += n;
+    }
+    // 一行都解析不出来时：空库（rows 为空）是可信的 0；有行却解析不了说明中间层不认识这条语句
+    // （老的内核封装或测试假内核），这时不能假装「全库 0 条」。
+    if (total === 0) return { ok: true, value: Array.isArray(rows) && rows.length === 0 ? {} : null };
+    return { ok: true, value: table };
   }
 
   /** 面板输入框的候选值：记忆库里出现过的项目与工作区（`*` 不列）。 */
@@ -2422,13 +2497,24 @@ export function createMemoryStore(options) {
       '当前项目：' + projectSummaryLine(projects) + '；通用内容填 *。'];
     try {
       const kinds = ['state', 'preference', 'decision', 'fact'];
-      const [lists, directory] = await Promise.all([
+      const [lists, directory, counted] = await Promise.all([
         Promise.all(kinds.map(type => list({ type, scope: effectiveScope, timeoutMs, status: 'active', limit: 200 }))),
         list({ scope: effectiveScope, timeoutMs, limit: 200 }),
+        // v11：目录行改用全库计数。拿 200 条窗口数目录，等于把「最新一页里的条数」当库存：
+        // 495 条的真实库上状态被少报 3 倍（26 vs 81）。这一条查询失败不能影响注入，所以吞掉异常。
+        typeCounts({ scope: effectiveScope }).catch(() => ({ ok: false, value: null })),
       ]);
-      const count = type => directory.value.entries.filter(entry => entry.type === type && entry.status === 'active').length;
-      const candidates = directory.value.entries.filter(entry => entry.status === 'candidate');
-      lines.push(`目录${directory.value.complete ? '' : '（最近200条）'}：事实 ${count('fact')} · 决策 ${count('decision')} · 状态 ${count('state')} · 候选 ${candidates.length}。`);
+      const windowEntries = directory.value.entries;
+      const windowActive = type => windowEntries.filter(entry => entry.type === type && entry.status === 'active').length;
+      const candidates = windowEntries.filter(entry => entry.status === 'candidate');
+      const table = counted?.ok === true ? counted.value : null;
+      const totalOf = status => Object.values(table?.[status] ?? {}).reduce((sum, n) => sum + Number(n), 0);
+      const aggregateTotal = table ? Object.values(table).reduce((sum, byType) => sum + Object.values(byType).reduce((a, b) => a + Number(b), 0), 0) : 0;
+      // COUNT 只有在「不比窗口少」时才可信：索引延迟、或中间层不认识这条语句时会小于窗口，
+      // 那时退回窗口计数并照旧标注，别把少报换成更糟的「全库 0 条」。
+      const inventoryComplete = Boolean(table) && aggregateTotal >= windowEntries.length;
+      const count = type => inventoryComplete ? Number(table.active?.[type] ?? 0) : windowActive(type);
+      lines.push(`目录${inventoryComplete ? '' : '（最近200条）'}：事实 ${count('fact')} · 决策 ${count('decision')} · 状态 ${count('state')} · 候选 ${inventoryComplete ? totalOf('candidate') : candidates.length}。`);
       if (lists.some(result => !result.value.complete)) lines.push('目录达到扫描上限，按需检索可查其他条目。');
       const uninitialized = lists.every(result => result.value.availability === 'uninitialized');
       // 事实最多，不能全列：被读过的（证明有用）优先两条，其余按当前项目优先、时间倒序补足。
@@ -2549,6 +2635,7 @@ export function createMemoryStore(options) {
     handoff: guardConnection(handoff),
     checkup: guardConnection(checkup),
     statusCounts: guardConnection(statusCounts),
+    typeCounts: guardConnection(typeCounts),
     scopes: guardConnection(scopes),
     sectionText,
     invalidateSnapshot,

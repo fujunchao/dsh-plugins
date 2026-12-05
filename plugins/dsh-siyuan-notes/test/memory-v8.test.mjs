@@ -82,7 +82,7 @@ test('v8 路由：collapse-topic-drift 已下线，POST 报 400 invalid_action',
     assert.equal(failed.body.error.code, 'invalid_action', JSON.stringify(failed.body));
     assert.equal(failed.body.error.message.includes('collapse-topic-drift'), false, '动作清单里不该再提它');
     const info = await p.request(undefined, '/siyuan/memory', 'GET');
-    assert.equal(info.body.value.memoryContractVersion, 10);
+    assert.equal(info.body.value.memoryContractVersion, 11);
   } finally { await p.close(); }
 });
 
