@@ -82,7 +82,7 @@ test('v8 路由：collapse-topic-drift 已下线，POST 报 400 invalid_action',
     assert.equal(failed.body.error.code, 'invalid_action', JSON.stringify(failed.body));
     assert.equal(failed.body.error.message.includes('collapse-topic-drift'), false, '动作清单里不该再提它');
     const info = await p.request(undefined, '/siyuan/memory', 'GET');
-    assert.equal(info.body.value.memoryContractVersion, 11);
+    assert.equal(info.body.value.memoryContractVersion, 12);
   } finally { await p.close(); }
 });
 
@@ -114,9 +114,11 @@ test('v8 体检：扫描窗口不完整时 incomplete 显式标出，而不是�
   // 块 id 必须是 14 位时间戳 + '-' + 7 位（201 条 → 撑满 maxListLimit=200）。
   const p = await boot(many);
   try {
-    const report = (await p.request(undefined, '/siyuan/memory?view=checkup', 'GET')).body.value;
+    // v12：默认 checkup 已改为全库（full=true）；这个用例锁的是「非全库时」的窗口语义，所以显式 full=false。
+    const report = (await p.request(undefined, '/siyuan/memory?view=checkup&full=false', 'GET')).body.value;
     assert.equal(report.complete, false, '201 条超过 maxListLimit=200，必须报不完整');
-  assert.equal(report.libraryTotal, 201, '横幅要报全库 201 条，而不是只报窗口 200');
+    assert.equal(report.total, 200, '窗口内只有 200 条');
+    assert.equal(report.libraryTotal, 201, '横幅要报全库 201 条，而不是只报窗口 200');
     assert.deepEqual(report.incomplete, ['brokenChains.missing-target']);
   } finally { await p.close(); }
 });
@@ -184,7 +186,8 @@ test('v8 面板：不完整时出常驻横幅、未检查项有标注，且没�
   assert.ok(text.includes('不代表全库'), text);
   assert.ok(text.includes('取代目标是否还存在'), '未检查项要说清缺的是哪一条：' + text);
   assert.ok(text.includes('同项目多任务状态：1 组'), text);
-  assert.ok(text.includes('无需清理'), '统计要说明这是常态：' + text);
+  // v12：v8 的「无需清理」说法改成可操作的结项清单——仍然不提供批量作废，但给「结项」收尾入口。
+  assert.ok(text.includes('并行多件事是正常的') || text.includes('无需清理'), '统计仍要说明这是常态：' + text);
   assert.equal(text.includes('主题漂移'), false, '漂移区块已下线：' + text);
   assert.equal(text.includes('只保留最新'), false, '收敛按钮已下线：' + text);
   assert.equal(panel.nodes.some(node => node.type === 'button' && node.children[0] === '只保留最新'), false);
@@ -212,3 +215,4 @@ test('v8：memory_distill 的早退理由不再冒充「没有值得记住的」
   // 没有 reason 时保留原来的兜底文案。
   assert.match(text(undefined), /没有找到值得长期记住/u);
 });
+

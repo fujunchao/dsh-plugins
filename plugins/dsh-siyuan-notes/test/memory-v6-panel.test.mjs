@@ -296,13 +296,14 @@ test('P1-3：面板不再请求死参数 refresh=1', async () => {
   assert.equal(/[?&]refresh=1/u.test(code), false, 'client 仍在请求 /memory?refresh=1（宿主没有这个分支）');
 });
 
-test('契约版本：GET /siyuan/memory 报 memoryContractVersion=11', async () => {
+test('契约版本：GET /siyuan/memory 报 memoryContractVersion=12', async () => {
   // 全仓此前没有断言版本号的地方（grep memoryContractVersion 只命中实现与文档），
   // 版本升到 6 却没测试盯着，很容易在后续改动里被悄悄改回去。
   const p = await boot();
   try {
     const info = await p.request(undefined, '/siyuan/memory', 'GET');
     assert.equal(info.status, 200, JSON.stringify(info.body));
-    assert.equal(info.body.value.memoryContractVersion, 11);
+    assert.equal(info.body.value.memoryContractVersion, 12);
   } finally { await p.close(); }
 });
+

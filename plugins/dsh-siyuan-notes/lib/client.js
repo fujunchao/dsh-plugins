@@ -210,6 +210,7 @@ window.__ModuleLoader__.load({
 			memoryPartial: "仅展示最新的部分条目，请缩小筛选范围。",
 			memoryStatusSuperseded: "已被取代",
 			memoryStatusRevoked: "已撤销",
+			memoryStatusClosed: "已结项",
 			memoryHandoff: "交接卡",
 			memoryHandoffClose: "收起交接卡",
 			memoryHandoffHint: "把当前记忆压成一段可粘贴的 Markdown。注意它是记忆快照，不是本次会话的流水。",
@@ -409,6 +410,7 @@ window.__ModuleLoader__.load({
 			memoryPartial: "Only recent entries are shown. Narrow the filters.",
 			memoryStatusSuperseded: "Superseded",
 			memoryStatusRevoked: "Revoked",
+			memoryStatusClosed: "Closed",
 			memoryHandoff: "Handoff",
 			memoryHandoffClose: "Hide handoff",
 			memoryHandoffHint: "Condenses the current memories into pasteable Markdown. It is a memory snapshot, not this session's transcript.",
@@ -6216,6 +6218,7 @@ window.__ModuleLoader__.load({
 			candidate: "memoryStatusCandidate",
 			superseded: "memoryStatusSuperseded",
 			revoked: "memoryStatusRevoked",
+			closed: "memoryStatusClosed",
 		};
 
 		/**
@@ -6301,8 +6304,9 @@ window.__ModuleLoader__.load({
 			const requestSeq = useRef(0);
 			const projectTimer = useRef(null);
 			const workspaceTimer = useRef(null);
-			const filters = useRef({ type: "", status: "", project: "", workspace: "" });
-			filters.current = { type, status, project: project.trim(), workspace: (manager.workspace || "").trim() };
+			const queryTimer = useRef(null);
+			const filters = useRef({ type: "", status: "", project: "", workspace: "", q: "" });
+			filters.current = { type, status, project: project.trim(), workspace: (manager.workspace || "").trim(), q: query.trim() };
 			// t 的引用每帧都可能变，放进 ref 才不会让 load 换身份、把首挂载效应变成请求循环。
 			const translate = useRef(t);
 			translate.current = t;
@@ -6314,6 +6318,7 @@ window.__ModuleLoader__.load({
 				const activeStatus = next.status !== undefined ? next.status : current.status;
 				const activeProject = String(next.project !== undefined ? next.project : current.project).trim();
 				const activeWorkspace = String(next.workspace !== undefined ? next.workspace : current.workspace).trim();
+				const activeQuery = String(next.q !== undefined ? next.q : current.q).trim();
 				const offset = Number(next.offset) > 0 ? Number(next.offset) : 0;
 				const append = next.append === true && offset > 0;
 				const seq = (requestSeq.current += 1);
@@ -6326,6 +6331,8 @@ window.__ModuleLoader__.load({
 					if (activeStatus) params.set("status", activeStatus);
 					if (activeProject) params.set("project", activeProject);
 					if (activeWorkspace) params.set("workspace", activeWorkspace);
+					// v12：搜索走服务端（全库），不再只筛已加载的 200 条。
+					if (activeQuery) params.set("q", activeQuery);
 					// 概览与列表一起取：v5 这里还带了一个 /memory?refresh=1（宿主没有这个分支，
 					// 属于死参数），v6 去掉；列表请求本身就是重新读取。
 					const [recording, head, listed] = await Promise.all([
@@ -6372,6 +6379,7 @@ window.__ModuleLoader__.load({
 				return () => {
 					clearTimeout(projectTimer.current);
 					clearTimeout(workspaceTimer.current);
+					clearTimeout(queryTimer.current);
 				};
 			}, [load]);
 
@@ -6399,7 +6407,7 @@ window.__ModuleLoader__.load({
 					try {
 						const entry = entries.find(item => item.id === id);
 						const result = await callHost("/memory", { action, id, expectedRevision: expectedRevision !== undefined ? expectedRevision : entry?.revision }, "POST");
-						setNotice({ tone: "ok", text: action === "approve" ? approveText(result) : t(action === "revoke" ? "memoryRevoked" : "memoryRestored") });
+						setNotice({ tone: "ok", text: action === "approve" ? approveText(result) : action === "close" ? "已结项；同主题旧状态不再是「当前状态」" : action === "expire-candidates" ? "已清理 " + (result.expired ?? 0) + " 条过期候选" + (result.remaining > 0 ? "，还有 " + result.remaining + " 条可再点一次" : "") : t(action === "revoke" ? "memoryRevoked" : "memoryRestored") });
 						await load();
 					} catch (failure) {
 						const message = failure && failure.message ? failure.message : String(failure);
@@ -6530,7 +6538,7 @@ const uncheckedLabel = key => [...checkupIncomplete].filter(item => String(item)
 				const raw = listing.byStatus && key in listing.byStatus ? Number(listing.byStatus[key]) : NaN;
 				return Number.isFinite(raw) ? raw : null;
 			};
-			const statusValues = ["active", "candidate", "superseded", "revoked"].map(statusValue);
+			const statusValues = ["active", "candidate", "superseded", "revoked", "closed"].map(statusValue);
 			const statusTotal = statusValues.some(value => value !== null) ? statusValues.reduce((sum, value) => sum + (value || 0), 0) : null;
 
 			const chips = [];
@@ -6550,7 +6558,7 @@ const uncheckedLabel = key => [...checkupIncomplete].filter(item => String(item)
 					),
 				);
 			}
-			const statusOptions = ["", "candidate", "active", "superseded", "revoked"];
+			const statusOptions = ["", "candidate", "active", "superseded", "revoked", "closed"];
 			const statusChips = statusOptions.map((value) => {
 				const count = value === "" ? statusTotal : statusValue(value);
 				const label = value === "" ? t("memoryAll") : t(MEMORY_STATUS_LABEL[value]);
@@ -6575,7 +6583,8 @@ const uncheckedLabel = key => [...checkupIncomplete].filter(item => String(item)
 			});
 			// v9：徽标用 catalog 真值（全库有效条数），而不是当前这一页最多 200 条。
 			const catalogTotal = (overview?.catalog || []).reduce((sum, item) => sum + (Number(item.count) || 0), 0);
-			// v10：关键词只在已加载的条目里过滤（结论/正文/项目/主题），不发请求（契约 §4.3）。
+			// v12：搜索改为服务端全库查询（q 参数），本地只做兜底过滤——请求返回的就是命中集。
+			// 保留本地过滤是为了「刚写完、索引还没建好」的写穿缓存条目也能被搜到。
 			const needle = query.trim().toLowerCase();
 			const visible = needle === "" ? entries : entries.filter((entry) => [entry.statement, entry.body, entry.project, entry.topic].some((value) => typeof value === "string" && value.toLowerCase().includes(needle)));
 			// v10：候选不再被 200 条窗口藏掉（契约 §1.2）。按 topicId 分组——同主题候选确认时会被一并作废，
@@ -6606,10 +6615,28 @@ const uncheckedLabel = key => [...checkupIncomplete].filter(item => String(item)
 				// 组内按 created 降序：最新那条才是主按钮该落在的那一条。
 				return [...groups.values()].map((items) => items.slice().sort((left, right) => String(right.created || "").localeCompare(String(left.created || ""))));
 			})();
+			// v12：候选过期出口——超过 30 天没确认的候选是死信，给一个「清理」出口。
+			const staleCandidateCount = candidateRows.filter(entry => {
+				if (!/^\d{14}$/u.test(String(entry.created || ""))) return false;
+				const c = String(entry.created);
+				return Date.now() - new Date(+c.slice(0, 4), +c.slice(4, 6) - 1, +c.slice(6, 8), +c.slice(8, 10), +c.slice(10, 12), +c.slice(12, 14)).getTime() > 30 * 86400000;
+			}).length;
+			const expireCandidates = async () => {
+				try {
+					const result = await callHost("/memory", { action: "expire-candidates", days: 30, ...(manager.workspace?.trim() ? { workspace: manager.workspace.trim() } : {}), ...(project.trim() ? { project: project.trim() } : {}) }, "POST");
+					setNotice({ tone: "ok", text: "已清理 " + (result.expired ?? 0) + " 条过期候选" + (result.remaining > 0 ? "，还有 " + result.remaining + " 条可再点一次" : "") });
+					await load();
+				} catch (failure) { setNotice({ tone: "err", text: failure.message }); }
+			};
 			const candidateBlock = candidateRows.length === 0 ? null : h(
 				"section",
 				{ className: "sy-mem-body", "aria-label": "候选记忆" },
 				h("strong", null, "候选（推断）" + (candidateTotal === null ? candidateRows.length : candidateTotal) + " 条" + (candidateTotal !== null && candidateTotal > candidateRows.length ? "（这里是最早的 " + candidateRows.length + " 条）" : "")),
+				staleCandidateCount > 0
+					? h("div", { className: "sy-mem-meta" },
+						h("span", null, staleCandidateCount + " 条超过 30 天未确认"),
+						h("button", { type: "button", className: "sy-mem-btn", disabled: loading, onClick: () => void expireCandidates() }, "清理过期候选"))
+					: null,
 				candidateGroups.map((items) => h(
 					"div",
 					{ key: "candidate-group:" + (items[0].topicId || items[0].id) },
@@ -6714,6 +6741,11 @@ const uncheckedLabel = key => [...checkupIncomplete].filter(item => String(item)
 												{ type: "button", className: "sy-mem-btn", onClick: () => void act("revoke", entry.id) },
 												t("memoryRevoke"),
 											),
+									// v12：state 的「结项」入口——任务做完了就收掉，不再占「当前状态」3 个名额。
+									// 与「撤销」不同：closed 是正常收尾，不是作废。
+									entry.type === "state" && entry.status === "active"
+										? h("button", { type: "button", className: "sy-mem-btn", onClick: () => void act("close", entry.id) }, "结项")
+										: null,
 									h(
 										"button",
 										{
@@ -6784,8 +6816,8 @@ const uncheckedLabel = key => [...checkupIncomplete].filter(item => String(item)
 						},
 					}),
 					h("input", { className: "sy-mem-input", list: "sy-mem-workspaces", "aria-label": "工作区范围", placeholder: "工作区路径（留空为全部工作区）", value: manager.workspace || "", onChange: event => { const value = event.target.value; setManager(previous => ({ ...previous, workspace: value })); reloadLater(workspaceTimer, { workspace: value }); } }),
-					// 搜索纯客户端：改的是本地过滤词，一个请求都不发（契约 §4.3）。
-					h("input", { className: "sy-mem-input", "aria-label": "搜索记忆", placeholder: "搜索已加载的条目（结论 / 正文 / 项目 / 主题）", value: query, onChange: event => setQuery(event.target.value) }),
+					// v12：搜索走服务端全库（300ms 防抖），不再只筛已加载的条目。
+					h("input", { className: "sy-mem-input", "aria-label": "搜索记忆", placeholder: "搜索全库（结论 / 正文 / 项目 / 主题）", value: query, onChange: event => { const value = event.target.value; setQuery(value); reloadLater(queryTimer, { q: value }); } }),
 				),
 				// datalist 没有可见外观；scopes 拿不到时它就是空的，输入照常可用。
 				h("datalist", { id: "sy-mem-projects" }, (scopes.projects || []).map(value => h("option", { key: value, value }))),
@@ -6813,10 +6845,16 @@ const uncheckedLabel = key => [...checkupIncomplete].filter(item => String(item)
 					h("p", null, "已检查 " + manager.checkup.total + " 条，其中 " + manager.checkup.active + " 条有效。"),
 					[["重复条目", "duplicates"], ["疑似相似", "similar"], ["过期状态", "staleStates"], ["取代关系异常", "brokenChains"], ["可归档", "archiveCandidates"]].map(([label, key]) => h("div", { key },
 						h("strong", null, label + "：" + (manager.checkup[key]?.length || 0) + uncheckedLabel(key)), (manager.checkup[key] || []).map((item, index) => h("p", { key: index }, (item.statement || item.leftText || item.id || "") + (item.reason ? "；" + item.reason : ""))))),
-					// 同项目多任务状态：中性统计，没有按钮（v8 删掉了「只保留最新」）。
+					// v12：同项目多任务状态改成可操作的结项清单——每行一个主题，行内「结项」。
+					// 一个项目并行多件事是正常的；这里只提供「这件事做完了」的收尾入口，不做批量作废。
 					multiGroups.length ? h("div", { className: "sy-mem-stat" },
 						h("strong", null, "同项目多任务状态：" + multiGroups.length + " 组（最多 " + Math.max(...multiGroups.map(group => group.topics?.length || 0)) + " 个主题/组）"),
-						h("p", null, "一个项目并行多件事是正常的：这些状态都会参与召回，无需清理。")) : null,
+						h("p", null, "一个项目并行多件事是正常的。任务确实做完了，用「结项」把它收尾——结项后不再占「当前状态」名额。"),
+						multiGroups.map(group => h("div", { key: "multi:" + group.project + ':' + group.workspace },
+							h("div", { className: "sy-mem-meta" }, h("strong", null, group.project || '*'), h("span", null, group.workspace || '')),
+							(group.topics || []).map(item => h("div", { key: "multi-topic:" + item.id, className: "sy-mem-meta" },
+								h("span", { style: { flex: "1 1 auto", minWidth: 0 } }, (item.topic || '（无主题）') + " · " + item.statement.slice(0, 40)),
+								h("button", { type: "button", className: "sy-mem-btn", onClick: () => void act("close", item.id) }, "结项")))))) : null,
 					) : null,
 				notice ? h("div", { className: "sy-mem-note", "data-tone": notice.tone }, notice.text) : null,
 				manager.approval ? h("section", { className: "sy-mem-body", "aria-label": "比较并确认记忆" },

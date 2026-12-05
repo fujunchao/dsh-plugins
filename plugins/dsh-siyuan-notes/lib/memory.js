@@ -18,7 +18,7 @@
  */
 
 /** 记忆笔记本的默认名字。 */
-import { MemoryError, memoryFailure, readableMemory, validateMemory, memoryFingerprint, memoryRevision, memoryApprovalHash, assessMemory, canonicalTopic, memoryTopicId, applicableMemory, resolveMemoryScope, scopePath } from "./memory-policy.js";
+import { MemoryError, memoryFailure, readableMemory, validateMemory, memoryFingerprint, memoryRevision, memoryApprovalHash, assessMemory, canonicalTopic, memoryTopicId, applicableMemory, isWorkspaceAncestor, resolveMemoryScope, scopePath } from "./memory-policy.js";
 import { createHash } from 'node:crypto';
 
 export const MEMORY_NOTEBOOK_NAME = "AI 记忆体";
@@ -27,7 +27,7 @@ export const MEMORY_NOTEBOOK_NAME = "AI 记忆体";
 export const MEMORY_TYPES = Object.freeze(["preference", "fact", "decision", "state"]);
 
 /** 条目状态。永不删除，只改状态（见设计文档 §5.4）。 */
-export const MEMORY_STATUSES = Object.freeze(["candidate", "active", "superseded", "revoked"]);
+export const MEMORY_STATUSES = Object.freeze(["candidate", "active", "superseded", "revoked", "closed"]);
 
 /** 置信度。常驻注入列出全部有效条目；inferred 默认落候选，交接卡只取 verified / stated。 */
 export const MEMORY_CONFIDENCES = Object.freeze(["verified", "stated", "inferred"]);
@@ -69,10 +69,39 @@ export const MEMORY_ATTRS = Object.freeze({
 /** 首行「当前项目：」最多列几个项目（超出折成「等 N 个」）。 */
 const PROJECT_LINE_MAX = 6;
 /** 标签类文本的截断：超过 max 就补省略号——硬切会把 dsh-siyuan-notes 切成「d」，看着像另一个项目。 */
-const clipLabel = (text, max) => {
+/**
+ * v12：把一组 state 按项目轮转排列（每个项目先出一条最新的，再回到第一个项目补第二条）。
+ *
+ * 输入已经按「当前项目优先 + 时间倒序」排好；这里只重排，不改变每个项目的内部顺序。
+ * 单项目时结果与输入完全一致。
+ *
+ * @param {ReadonlyArray<Record<string, any>>} entries
+ * @returns {Array<Record<string, any>>}
+ */
+export function rotateByProject(entries) {
+  const buckets = new Map();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const key = String(entry?.project ?? '');
+    const bucket = buckets.get(key);
+    if (bucket) bucket.push(entry);
+    else buckets.set(key, [entry]);
+  }
+  if (buckets.size <= 1) return [...(entries ?? [])];
+  const result = [];
+  for (let round = 0; ; round += 1) {
+    let added = 0;
+    for (const bucket of buckets.values()) {
+      if (round < bucket.length) { result.push(bucket[round]); added += 1; }
+    }
+    if (added === 0) break;
+  }
+  return result;
+}
+
+export function clipLabel(text, max) {
   const value = String(text ?? '');
   return value.length > max ? value.slice(0, max) + '…' : value;
-};
+}
 /**
  * 首行项目清单：只数项目个数，**绝不截断单个项目名**。
  * v7 用的是 join(' / ').slice(0, 100)，真实工作区里正好把 dsh-siyuan-notes 切成「d」。
@@ -111,8 +140,8 @@ export const MEMORY_LIMITS = Object.freeze({
   ringSize: 20,
   /** 写穿缓存仅用于跨越索引延迟，最长保留十秒。 */
   ringMaxAgeMs: 10_000,
-  /** 常驻注入的字符预算（汉字计）。 */
-  sectionMaxChars: 1500,
+  /** 常驻注入的字符预算（汉字计）。v12：1500 → 2800。 */
+  sectionMaxChars: 2800,
   /** 单条检索词最长字符数。 */
   maxQueryChars: 120,
   /** 检索词每个词元的最小字符数——中文单字会命中上万条。 */
@@ -264,10 +293,13 @@ export function entryAttributes(spec) {
   const type = MEMORY_TYPES.includes(spec?.type) ? spec.type : "fact";
   const confidence = MEMORY_CONFIDENCES.includes(spec?.confidence) ? spec.confidence : "inferred";
   const project = String(spec?.project ?? "*").trim().slice(0, 200) || "*";
+  // v12：closed（结项）是写进去的终态，不能被「inferred/其他一律 active」的默认逻辑盖掉。
+  const status = spec?.status === "closed" ? "closed"
+    : confidence === "inferred" || spec.status === "candidate" ? "candidate" : "active";
   const attributes = {
     [MEMORY_ATTRS.type]: type,
     [MEMORY_ATTRS.project]: project,
-    [MEMORY_ATTRS.status]: confidence === "inferred" || spec.status === "candidate" ? "candidate" : "active",
+    [MEMORY_ATTRS.status]: status,
     [MEMORY_ATTRS.confidence]: confidence,
     [MEMORY_ATTRS.created]: String(spec?.created ?? ""),
   };
@@ -280,12 +312,46 @@ export function entryAttributes(spec) {
 }
 
 /** SQL 先限定作用域再 LIMIT，避免其他工作区的最新条目挤掉本项目。 */
+/**
+ * 给定一个工作区路径，列出它自己与它的祖先目录（从近到远，最多 4 级）。
+ *
+ * v12 的 `*` 条目可见性要用它：SQL 里没有路径函数，只能把候选展开成等值比较。
+ * 只保留「至少带一级父目录」的形态，避免把盘符根（`<drive>:/`）写成可见范围。
+ *
+ * @param {string} workspace
+ * @returns {string[]} 规范化后的路径列表（自己在前）。
+ */
+export function workspaceAncestorList(workspace) {
+  const own = scopePath(workspace);
+  if (!own) return [];
+  const list = [own];
+  const posix = own.startsWith('/');
+  const parts = own.split('/').filter(Boolean);
+  // 从最近一级父目录一直列到「盘符 + 一级目录」（长度 2）。Windows 上长度 1 是盘符根（d:），
+  // 不能当可见范围；POSIX 上长度 1 是「/ + 一级目录」（/w），是合法的父工作区，要保留。
+  const minimum = posix ? 1 : 2;
+  for (let length = parts.length - 1; length >= minimum; length--) {
+    list.push((posix ? '/' : '') + parts.slice(0, length).join('/'));
+  }
+  return list;
+}
+
 function memoryFilters(input) {
   const filters = [];
   const attr = (key) => `COALESCE((SELECT value FROM attributes WHERE block_id = b.id AND name = ${sqlString(MEMORY_ATTRS[key])}), '')`;
   if (input.scope) {
     const choices = [`(p.value = '*' AND ${attr("workspace")} IN ('', '*'))`];
-    if (input.scope.workspace) choices.push(`(p.value = '*' AND ${attr("workspace")} = ${sqlString(input.scope.workspace)})`);
+    // v12：`*` 条目在「本工作区 + 其祖先工作区」都可见（cz 根写的通用记忆，子项目读得到）。
+    // SQL 里做不了路径前缀判断，这里把候选祖先展开成 IN 列表；祖先至少两级，避免退化成整盘。
+    if (input.scope.workspace) {
+      const seen = new Set();
+      for (const candidate of workspaceAncestorList(input.scope.workspace)) {
+        const key = scopePath(candidate);
+        if (key === '' || seen.has(key)) continue;
+        seen.add(key);
+        choices.push(`(p.value = '*' AND ${attr("workspace")} = ${sqlString(key)})`);
+      }
+    }
     for (const [project, root] of Object.entries(input.scope.projectRoots ?? {})) {
       if (input.scope.project !== '*' && input.scope.project !== project) continue;
       choices.push(`(p.value = ${sqlString(project)} AND ${attr("workspace")} = ${sqlString(root)})`);
@@ -432,6 +498,11 @@ export function buildListStatement(input) {
   if (input.type) filters.push(`  AND t.value = ${sqlString(input.type)}`);
   if (input.project) filters.push(`  AND p.value = ${sqlString(input.project)}`);
   if (input.status) filters.push(`  AND s.value = ${sqlString(input.status)}`);
+  // v12：面板服务端搜索——在 SQL 里按正文/结论/项目/主题过滤，而不是只筛已加载的 200 条。
+  if (input.q) {
+    const needle = sqlString(`%${String(input.q)}%`);
+    filters.push(`  AND (b.content LIKE ${needle} OR b.markdown LIKE ${needle} OR p.value LIKE ${needle} OR COALESCE((SELECT value FROM attributes WHERE block_id = b.id AND name = ${sqlString(MEMORY_ATTRS.topic)}), '') LIKE ${needle})`);
+  }
   return [
     "SELECT b.id AS id, b.content AS content, b.markdown AS markdown, b.created AS created,",
     "       t.value AS type, p.value AS project, s.value AS status, c.value AS confidence,",
@@ -496,6 +567,7 @@ export function buildCountStatement(input) {
     `JOIN attributes p ON p.block_id = b.id AND p.name = ${sqlString(MEMORY_ATTRS.project)}`,
     `JOIN attributes s ON s.block_id = b.id AND s.name = ${sqlString(MEMORY_ATTRS.status)}`,
     `WHERE b.box = ${sqlString(input.box)}`,
+    ...(input.project ? [`  AND p.value = ${sqlString(input.project)}`] : []),
     ...memoryFilters(input),
     "GROUP BY t.value, s.value;",
   ].join("\n");
@@ -639,8 +711,12 @@ export function isPronounOnlyText(text) {
 /**
  * 从用户的一句话里抽被动召回用的关键词。
  *
- * 英文/标识符按词取（至少 3 个字符，权重 3）；中文没有空格，按连续汉字切二元组（权重 1）。
- * 通用词直接丢弃；数量上限优先保留标识符——文件名、函数名、项目名比常用汉字更能定位到一条记忆。
+ * 英文/标识符按词取（至少 3 个字符，权重 3）；中文没有空格，按连续汉字切
+ * **三元组（权重 2）与二元组（权重 1）**。
+ *
+ * v12：加入三元组。原因是二元组太碎——「记忆插件用起来顺手吗」会切出「忆插 / 件用 / 用起 / 来顺」，
+ * 真正有信息量的「记忆插 / 忆插件」反而不存在；三元组比二元组更具标识性，且权重更高（2），
+ * 能救「问感受、写技术结论」这类换了说法的问题。通用词直接丢弃；数量上限优先保留标识符。
  *
  * @param {unknown} text
  * @returns {Array<{ text: string, weight: number }>}
@@ -649,23 +725,29 @@ export function recallTerms(text) {
   const source = String(typeof text === 'string' ? text : '').slice(-2000).toLowerCase();
   // 只有「继续/那个/好的」这类指代词：不抽词，调用方也就不会发查询。
   if (isPronounOnlyText(source)) return [];
-  const words = new Map(), grams = new Map();
+  const words = new Map(), trigrams = new Map(), grams = new Map();
   for (const match of source.matchAll(/[a-z_][a-z0-9_.-]{2,39}/gu)) {
     const word = match[0].replace(/[.-]+$/u, '');
     if (word.length >= 3 && !RECALL_STOP_WORDS.has(word) && !RECALL_GENERIC_WORDS.has(word) && !words.has(word)) words.set(word, { text: word, weight: 3 });
   }
-  // 先把虚词挖掉再切二元组，否则会切出「看为」「为什」这种跨词的碎片，白白占名额还引来误命中。
+  // 先把虚词挖掉再切，否则会切出「看为」「为什」这种跨词的碎片，白白占名额还引来误命中。
   let cjk = source;
   for (const word of [...RECALL_STOP_GRAMS].sort((a, b) => b.length - a.length)) cjk = cjk.replaceAll(word, ' ');
   cjk = cjk.replace(/[的了吗呢吧啊是在和与或就也都把被给让很我你他她它这那]/gu, ' ');
   for (const run of cjk.match(/[\u4e00-\u9fff]{2,}/gu) ?? []) {
+    for (let index = 0; index + 2 < run.length; index++) {
+      const tri = run.slice(index, index + 3);
+      // 三元组里只要有任何一个二元组是通用词（「工/作/区」这种），整个三元组就没有信息量。
+      if (RECALL_GENERIC_GRAMS.has(tri) || RECALL_GENERIC_GRAMS.has(tri.slice(0, 2)) || RECALL_GENERIC_GRAMS.has(tri.slice(1))) continue;
+      if (!trigrams.has(tri)) trigrams.set(tri, { text: tri, weight: 2 });
+    }
     for (let index = 0; index + 1 < run.length; index++) {
       const gram = run.slice(index, index + 2);
       if (RECALL_GENERIC_GRAMS.has(gram)) continue;
       if (!grams.has(gram)) grams.set(gram, { text: gram, weight: 1 });
     }
   }
-  return [...[...words.values()].slice(0, 8), ...[...grams.values()].slice(-12)].slice(0, 16);
+  return [...[...words.values()].slice(0, 8), ...[...trigrams.values()].slice(-10), ...[...grams.values()].slice(-12)].slice(0, 16);
 }
 
 /** 召回行里的类型中文名（与每步提示里的一致）。 */
@@ -699,6 +781,8 @@ export function recallLine(entry, maxChars = 100) {
   if (status !== '' && status !== 'active') parts.push(status);
   const stamp = recallStamp(entry?.created);
   if (stamp) parts.push(stamp);
+  // v12：弱相关必须显式标注——模型要能区分「确定相关」和「只是提到了几个词」。
+  if (entry?.weak === true) parts.push('弱相关');
   const prefix = '- ' + String(entry?.id ?? '') + ' [' + parts.join(' · ') + '] ';
   const statement = String(entry?.statement ?? '');
   const room = Math.max(8, maxChars - prefix.length);
@@ -1248,11 +1332,11 @@ export function createMemoryStore(options) {
   }
 
   /** 同一任务主题当前有效的状态条目 id（含尚未进索引的）。 */
-  async function activeStates(entry) {
+  async function activeStates(entry, limit = MEMORY_LIMITS.maxSupersedes + 1) {
     const local = pendingEntries().filter(old => old.type === 'state' && sameSubject(entry, old));
     const notebook = await resolveNotebook();
     const rows = notebook ? await query(buildListStatement({ box: notebook, type: 'state', project: entry.project,
-      workspace: entry.workspace, topic: entry.topic, topicId: memoryTopicId(entry), status: 'active', limit: MEMORY_LIMITS.maxSupersedes + 1 })) : [];
+      workspace: entry.workspace, topic: entry.topic, topicId: memoryTopicId(entry), status: 'active', limit })) : [];
     const inactive = new Set(local.filter(old => old.status !== 'active').map(old => old.id));
     return [...new Set([...local.filter(old => old.status === 'active').map(old => old.id),
       ...rows.filter(row => row.status === 'active' && sameSubject(entry, row)).map(row => row.id)])].filter(id => !inactive.has(id));
@@ -1294,9 +1378,17 @@ export function createMemoryStore(options) {
     // 2026-11-11：写入即生效。只有显式 inferred（模型自己的推断）落候选，其余直接有效，
     // 不再要求第二次 memory_confirm 调用，也不再绑定确认哈希。
     const entry = validateMemory({ ...spec, body });
+    // v12：done=true 表示「这条 state 是结项记录」。它不是 active，不占注入名额；
+    // 同主题的旧 active state 会在下面的写入事务里一并置 closed。
+    const closing = spec?.done === true;
+    if (closing && entry.type !== 'state') throw new MemoryError('invalid_done', 'done 只能用于「状态」条目');
+    if (closing) entry.status = 'closed';
     if (selectedTopic && (selectedTopic.workspace !== entry.workspace || selectedTopic.project !== entry.project)) throw new MemoryError('invalid_topic', '主题的项目或工作区与写入范围不同，请重新选择');
     const requestedTargets = [...new Set(Array.isArray(spec?.supersedes) ? spec.supersedes : [])];
     if (requestedTargets.length > MEMORY_LIMITS.maxSupersedes || requestedTargets.some(id => !/^[0-9]{14}-[a-z0-9]{7}$/u.test(id))) throw new MemoryError("invalid_targets", "supersedes 最多包含 5 个合法条目 ID");
+    // v12：done 记录本身就是 closed——不能再走「取代」那条路（validateTargets 要求 active）。
+    // 显式 supersedes 在这里没有意义：结项只收同主题旧状态，不取代别的条目。
+    if (closing && requestedTargets.length) throw new MemoryError('invalid_done', 'done=true 的结项记录不支持 supersedes：它会自动收掉同主题的旧状态');
     let targets = entry.status === 'candidate' ? [] : requestedTargets;
     let expectedRevisions = spec?.expectedRevisions;
     let autoTargets = false;
@@ -1334,6 +1426,22 @@ export function createMemoryStore(options) {
       return { stored, targets: targetsToApply };
     };
     const duplicateResult = async current => {
+      // v12 P0：结项记录的「补收」——上次写成功但旧状态没收完（或完成凭据里记着 closedPrevious），
+      // 再写一次同样的正文时把剩下的补收掉，而不是回一句「已存在」就走。
+      if (current.status === 'closed' && closing) {
+        const pending = (Array.isArray(receipt?.closedPrevious) ? receipt.closedPrevious : []).filter(id => id !== current.id);
+        const stillActive = [];
+        for (const oldId of pending) {
+          try { const old = await directEntry(oldId); if (old.status === 'active') stillActive.push(oldId); } catch {}
+        }
+        if (stillActive.length) {
+          const transaction = mutation('close', { id: current.id, signal: spec?.signal, canWrite: spec?.canWrite });
+          try { for (const oldId of stillActive) await transaction.patch(oldId, { status: 'closed', supersededBy: current.id }); await transaction.commit(); }
+          catch (error) { const failed = await transaction.rollback(); return { ok: false, error: { code: failed.length ? 'chain_incomplete' : error.code ?? 'close_failed', message: `补收旧状态未完成：${error.message}` } }; }
+          for (const oldId of stillActive) { try { changed({ ...(await directEntry(oldId)), status: 'closed', supersededBy: current.id }); } catch {} }
+        }
+        return { ok: true, value: withDoc({ id: current.id, status: 'closed', duplicate: true, superseded: [], ...(pending.length ? { closedPrevious: pending } : {}), placement: placementOf(current) }) };
+      }
       // 2026-11-11：同文再写一次、并且这次明确 stated / verified，就把候选升级为有效——
       // 否则「先存成推断、后来确认」这条路会撞上查重，永远停在候选。
       if (current.status === 'candidate' && entry.status === 'active' && targets.length === 0) {
@@ -1365,7 +1473,8 @@ export function createMemoryStore(options) {
       let current;
       try { current = await directEntry(receipt.id); }
       catch (error) { if (!['not_found', 'not_memory'].includes(error.code)) throw error; }
-      if (current && sameText(current) && ['active', 'candidate'].includes(current.status)) return await duplicateResult(current);
+      // 结项记录是 closed，不是 active/candidate：同文再写一次要认它，并把上次没收完的旧状态补收掉。
+      if (current && sameText(current) && (['active', 'candidate'].includes(current.status) || (current.status === 'closed' && closing))) return await duplicateResult(current);
       await clearReceipt(fingerprint); receipt = null;
     }
     // 未完成的重试沿用首次自动选定的取代目标，否则会被判成「重试目标不一致」。
@@ -1408,6 +1517,12 @@ export function createMemoryStore(options) {
       const previous = await activeStates(entry);
       if (previous.length) { targets = previous.slice(0, MEMORY_LIMITS.maxSupersedes); expectedRevisions = undefined; autoTargets = true; }
     }
+    // v12：结项记录同样自动收掉同主题的旧 active state（置 closed，不是 superseded）。
+    // P0 修复：结项目标必须进 receipt——否则写失败重试时 closedPrevious 变空，旧 active 全部残留，
+    // 新块还停在 closed，成为「孤儿结项」。
+    let closedPrevious = [];
+    if (receipt && Array.isArray(receipt.closedPrevious)) closedPrevious = receipt.closedPrevious;
+    else if (!receipt && closing) closedPrevious = await activeStates(entry, 200);
     await validateTargets(entry, targets, expectedRevisions, receipt?.id, spec?.confirmedCandidates);
     await checkStateConflict(entry, [...targets, ...(receipt ? [receipt.id] : [])]);
     const docId = receipt?.docId ?? await resolveDoc(entry.type);
@@ -1416,7 +1531,7 @@ export function createMemoryStore(options) {
     if (!receipt) {
       const { body: _body, statement: _statement, ...metadata } = entry;
       const intent = { kind: 'write', phase: 'intent', id: null, docId, created: siyuanStamp(new Date(now())), createdAt: now(), spec: metadata,
-        ...(expectedRevisions ? { expectedRevisions } : {}), confirmedCandidates: spec?.confirmedCandidates, targets, ...(autoTargets ? { autoTargets: true } : {}), complete: false };
+        ...(expectedRevisions ? { expectedRevisions } : {}), confirmedCandidates: spec?.confirmedCandidates, targets, ...(closedPrevious.length ? { closedPrevious } : {}), ...(autoTargets ? { autoTargets: true } : {}), complete: false };
       await options.receipts?.set?.(fingerprint, intent);
       receipts.set(fingerprint, intent);
       try { checkAllowed(); } catch (error) { await clearReceipt(fingerprint); throw error; }
@@ -1457,6 +1572,8 @@ export function createMemoryStore(options) {
         changed({ ...entry, ...(old ? { body: old.body, statement: old.statement } : {}), id: oldId, status: "superseded", supersededBy: id });
       }
       if (targets.length) await transaction.patch(id, { status: entry.status });
+      // v12：结项记录把同主题旧 active 一并置 closed；它们不是被「新结论」取代，状态与 superseded 分开。
+      for (const oldId of closedPrevious) await transaction.patch(oldId, { status: 'closed', supersededBy: id });
       // 思源可能改写了正文：读回后另存一份指纹，下次同文写入才能判重（只在确实被改写时多一次属性请求）。
       let echo = '';
       try {
@@ -1469,7 +1586,9 @@ export function createMemoryStore(options) {
     } catch (error) {
       // 无事务内核下尽力回滚已改旧条目；失败明示，凭据保留供同内容重试。
       const rollbackFailed = await transaction.rollback();
-      if (targets.length) { try { await patchEntry(id, { status: 'candidate' }); } catch {} }
+      // P0：结项写入失败时新块也要打回 candidate，否则它会停在 closed——一条「孤儿结项」，
+      // 重试时既不算完成（status 不匹配）又已经占着 closed，用户看到的就是「旧状态还在、新记录也说结项了」。
+      if (targets.length || closing) { try { await patchEntry(id, { status: 'candidate' }); } catch {} }
       return { ok: false, error: { code: error.code ?? "write_incomplete", message: `正文已写入块 ${id}，后续步骤未完成：${error.message}。重试相同内容将续写此块，不会重新追加。${rollbackFailed.length ? '未能恢复的旧条目：'+rollbackFailed.join('、') : ''}` }, partial: { id, docId, superseded: rollbackFailed, rollbackFailed } };
     }
     // 属性已完成后，凭据归档失败不能再撤销已经生效的业务状态。
@@ -1479,7 +1598,7 @@ export function createMemoryStore(options) {
       receipts.set(fingerprint, { ...receipt, complete: false, phase: 'committed' });
       return { ok: false, error: { code: 'receipt_pending', message: '记忆和取代关系已生效，完成凭据保存失败；重试将核对现有条目：' + error.message }, partial: { id, docId, committed: true } };
     }
-    return { ok: true, value: { id, docId, status: entry.status, superseded, statement: entry.statement, duplicate: false, placement: placementOf(entry), ...(autoTargets && superseded.length ? { autoSuperseded: true } : {}) } };
+    return { ok: true, value: { id, docId, status: entry.status, superseded, ...(closedPrevious.length ? { closedPrevious } : {}), statement: entry.statement, duplicate: false, placement: placementOf(entry), ...(autoTargets && superseded.length ? { autoSuperseded: true } : {}) } };
   }
 
 
@@ -1665,7 +1784,7 @@ export function createMemoryStore(options) {
     if (notebook) {
       const expression = terms.map(term => `"${term.text.replaceAll('"', '""')}"`).join(' OR ');
       // v11：候选池必须按相关度取。
-      // 这些二元组是 OR 关系，在真实库上动辄命中 80–190 条，而池子只有 25 条名额：
+      // 这些词元是 OR 关系，在真实库上动辄命中 80–190 条，而池子只有 25 条名额：
       // 按「当前项目 + 时间」取，等于只用最新 25 条参与打分，更相关但更早的条目**永远**
       // 打不上分。2026-11-22 实测 12 句真实用户话，12 句候选池被时间序截断、5 句的最相关
       // 条目不在池内（那 5 句是必然漏召回）；同一表达式改成 ORDER BY rank，目标条目直接是 #1。
@@ -1673,28 +1792,43 @@ export function createMemoryStore(options) {
       const rows = await query(buildFtsSearchStatement({ box: notebook, expression, status: 'active', scope: input.scope, limit: MEMORY_LIMITS.maxSearchLimit, ranked: true }), requestOptions);
       for (const row of rows) if (!pool.has(row.id)) pool.set(row.id, { ...row, body: readableMemory(row.markdown || row.content) });
     }
-    const scored = [];
-    for (const entry of pool.values()) {
-      const text = readableMemory(entry.body || entry.statement).toLowerCase();
+    /** 一条条目的命中情况与基础分（不含项目加分）。 */
+    const judge = entry => {
+      // v12：打分文本加入 topic 与 project——「记忆插件」这类问题，条目的主题名本身就是最强的信号，
+      // 原来只看正文，主题里写着 memory-plugin 的条目反而打不上分。
+      const text = [readableMemory(entry.body || entry.statement), String(entry.topic ?? ''), String(entry.project ?? '')].join('\n').toLowerCase();
       const hits = terms.filter(term => text.includes(term.text));
-      if (!hits.length) continue;
       let score = hits.reduce((sum, term) => sum + term.weight, 0);
       // 元数据奖励：用户这句话里出现了这条记忆的项目名/主题，说明问的就是它的范围。
       const meta = [entry.project, entry.topic].filter(value => typeof value === 'string' && value.trim() !== '' && value !== '*').map(value => value.trim().toLowerCase());
       if (meta.some(value => value.length >= 3 && source.includes(value))) score += RECALL_META_BONUS;
-      // 门槛：至少一个标识符命中，或中文词元总分够 3。单靠一个普通二元组不再算相关。
-      // 阈值必须只由**词元证据**决定：把下面的项目加分算进来，会让「只命中一个普通二元组」
-      // 的条目靠 1+2 过线，等于用偏好换准确率。
-      if (!hits.some(term => term.weight >= 2) && score < RECALL_MIN_SCORE) continue;
-      // 当前项目加分：候选池改按 rank 取之后，池子里可能混进全局（`*`）条目；
-      // 同一句话命中时，本项目的那条更可能是要的那条。只影响排序，不影响入选。
+      return { hits, score };
+    };
+    const scored = [];
+    const weak = [];
+    for (const entry of pool.values()) {
+      const { hits, score } = judge(entry);
+      if (!hits.length) continue;
+      // 门槛：至少一个 identifier（weight>=3）命中，或总分够 3（三个二元组 / 一个三元组 + 一个二元组）。
+      // 单个三元组（2 分）**不单独过线**：中文没有分词，「按照先a后b开始制定优化方案」会切出
+      // 「按照先 / 开始制 / 始制定」这类跨词碎片，单靠一个碎片就召回等于把噪声当记忆。
+      // 阈值必须只由**词元证据**决定：把项目加分算进来，会让「只命中一个普通二元组」的条目靠 1+2 过线。
+      const strict = hits.some(term => term.weight >= 3) || score >= RECALL_MIN_SCORE;
+      // v12 第二段（弱相关）：只有严格结果为空时才启用。
+      // 门槛必须**严格弱于**严格段：strict 已覆盖 score>=3，所以弱段用 score>=2 + ≥2 个词元。
+      // （第一版写的 score>=3 与 strict 完全重合，等于整段是死代码——独立复核抓到的 P0。）
+      const relaxed = hits.length >= 2 && score >= 2;
+      if (!strict && !relaxed) continue;
       const current = input.scope?.project;
-      if (typeof current === 'string' && current !== '' && current !== '*' && entry.project === current) score += RECALL_PROJECT_BONUS;
-      scored.push({ score, entry });
+      const bonus = typeof current === 'string' && current !== '' && current !== '*' && entry.project === current ? RECALL_PROJECT_BONUS : 0;
+      (strict ? scored : weak).push({ score: score + bonus, entry, weak: !strict });
     }
-    scored.sort((a, b) => b.score - a.score || String(b.entry.created).localeCompare(String(a.entry.created)));
-    return { ok: true, value: { terms: terms.map(term => term.text), entries: scored.slice(0, limit).map(({ entry, score }) => ({ id: entry.id, type: entry.type ?? '', project: entry.project ?? '',
-      topic: entry.topic ?? '', status: entry.status ?? 'active', created: entry.created ?? '', statement: conclusionLine(entry.body || entry.statement), score })) } };
+    // 严格结果非空时绝不放宽：精度优先，「宁少不滥」。
+    const chosen = scored.length > 0 ? scored : weak;
+    chosen.sort((a, b) => b.score - a.score || String(b.entry.created).localeCompare(String(a.entry.created)));
+    return { ok: true, value: { terms: terms.map(term => term.text), weak: scored.length === 0 && chosen.length > 0,
+      entries: chosen.slice(0, limit).map(({ entry, score, weak: isWeak }) => ({ id: entry.id, type: entry.type ?? '', project: entry.project ?? '',
+        topic: entry.topic ?? '', status: entry.status ?? 'active', created: entry.created ?? '', statement: conclusionLine(entry.body || entry.statement), score, ...(isWeak ? { weak: true } : {}) })) } };
   }
 
   function searchView(entry) {
@@ -1712,10 +1846,21 @@ export function createMemoryStore(options) {
    * @returns {Promise<{ ok: true, value: { entries: Array<Record<string, any>> } }>}
    */
   /** 全库各状态条数：面板徽标与候选计数用，不受 200 条窗口影响。 */
-  async function statusCounts() {
-    const counts = { active: 0, candidate: 0, superseded: 0, revoked: 0 };
+  async function statusCounts(input = {}) {
+    const counts = { active: 0, candidate: 0, superseded: 0, revoked: 0, closed: 0 };
     const notebook = await resolveNotebook();
     if (!notebook) return { ok: true, value: counts };
+    // v12：带 scope / project 时用与 list 同源的过滤（B4.3：面板徽标跟随筛选），否则保持全库口径。
+    if (input.scope || input.project) {
+      const rows = await query(buildCountStatement({ box: notebook, scope: input.scope, project: input.project }));
+      for (const row of Array.isArray(rows) ? rows : []) {
+        const status = String(row?.status ?? '');
+        const n = Number(row?.n);
+        if (!Object.hasOwn(counts, status) || !Number.isFinite(n) || n <= 0) continue;
+        counts[status] += n;
+      }
+      return { ok: true, value: counts };
+    }
     const rows = await query(`SELECT s.value AS status, COUNT(*) AS n FROM blocks b JOIN attributes s ON s.block_id = b.id AND s.name = ${sqlString(MEMORY_ATTRS.status)} WHERE b.box = ${sqlString(notebook)} GROUP BY s.value;`);
     for (const row of Array.isArray(rows) ? rows : []) {
       const status = String(row?.status ?? '');
@@ -1737,7 +1882,7 @@ export function createMemoryStore(options) {
   async function typeCounts(input = {}) {
     const notebook = await resolveNotebook();
     if (!notebook) return { ok: true, value: null };
-    const rows = await query(buildCountStatement({ box: notebook, scope: input.scope }));
+    const rows = await query(buildCountStatement({ box: notebook, scope: input.scope, project: input.project }));
     const table = {};
     let total = 0;
     for (const row of Array.isArray(rows) ? rows : []) {
@@ -1924,7 +2069,7 @@ export function createMemoryStore(options) {
       // 多取一条用来判断「还有没有下一页」：LIMIT 本身会把结果截到 limit，光看长度判断不出来。
       // 上限放行 +1（v10 修：原来 limit=200 时 probe 被钳回 200，hasMore 恒 false）。
       const probeLimit = limit + 1;
-      const rows = await query(buildListStatement({ box: notebook, type, project, status, limit: probeLimit, offset, order: input.order, scope: input.scope, trusted: input.trusted, workspace: input.workspace, topic: input.topic, topicId: input.topicId, projects: input.projects }), requestOptions);
+      const rows = await query(buildListStatement({ box: notebook, type, project, status, limit: probeLimit, offset, order: input.order, scope: input.scope, trusted: input.trusted, workspace: input.workspace, topic: input.topic, topicId: input.topicId, projects: input.projects, q: input.q }), requestOptions);
       if (rows.length > limit) complete = false;
       for (const row of Array.isArray(rows) ? rows : []) {
         if (offset === 0 && pendingEntries().some((entry) => entry.id === row.id)) continue;
@@ -1959,13 +2104,15 @@ export function createMemoryStore(options) {
       if (status && cached.status !== status) continue;
       if (input.scope && !applicableMemory(cached, input.scope)) continue;
       if (input.trusted && !trusted(cached)) continue;
+      if (input.q && ![cached.statement, cached.body, cached.project, cached.topic].some(value => String(value ?? '').toLowerCase().includes(String(input.q).toLowerCase()))) continue;
       entries.unshift({ ...cached, fresh: true });
       seen.add(cached.id);
     }
     entries = entries.filter(entry => (!type || entry.type === type) && (!project || entry.project === project) && (!status || entry.status === status) &&
       (!input.scope || applicableMemory(entry, input.scope)) && (!input.trusted || trusted(entry)) && (!input.currentOnly || !assessMemory(entry, now()).reviewRequired) &&
       (input.workspace === undefined || entry.workspace === input.workspace) && (input.topic === undefined || (input.topicId ? memoryTopicId(entry) === input.topicId : canonicalTopic(entry.topic) === canonicalTopic(input.topic))) &&
-      (!input.topicId || memoryTopicId(entry) === input.topicId) && (!input.projects || input.projects.includes(entry.project)));
+      (!input.topicId || memoryTopicId(entry) === input.topicId) && (!input.projects || input.projects.includes(entry.project)) &&
+      (!input.q || [entry.statement, entry.body, entry.project, entry.topic].some(value => String(value ?? '').toLowerCase().includes(String(input.q).toLowerCase()))));
     // order=oldest 是「最老的候选先处理」：再按 compareEntries 排一次会把顺序翻回去。
     entries.sort(input.order === 'oldest'
       ? (a, b) => String(a.created ?? '').localeCompare(String(b.created ?? '')) || String(a.id).localeCompare(String(b.id))
@@ -2020,6 +2167,70 @@ export function createMemoryStore(options) {
     }
     patches.push([entry.id, { status, supersededBy: '' }]);
     return apply(patches);
+  }
+
+  /**
+   * v12：把一条 state 结项（不是「被新结论取代」，而是「任务做完了」）。
+   *
+   * 语义与 superseded 分开：`closed` 不代表有后继结论，只表示这件事已经收尾。
+   * `supersededBy` 仍写上「哪条结项记录收的」，体检的断链检查只针对 superseded，不会误报。
+   *
+   * @param {{ id: string, expectedRevision?: string }} input
+   */
+  async function closeState(input = {}) {
+    const entry = await directEntry(String(input?.id ?? '').trim());
+    if (entry.type !== 'state') throw new MemoryError('invalid_type', '只有「状态」条目可以结项');
+    if (entry.status !== 'active') throw new MemoryError('invalid_status', '只有有效状态可以结项');
+    if (input.expectedRevision && input.expectedRevision !== entry.revision) throw new MemoryError('revision_conflict', '条目已变化，请重新读取');
+    const transaction = mutation('close', input);
+    try {
+      await transaction.patch(entry.id, { status: 'closed' });
+      await transaction.commit();
+    } catch (error) {
+      const failed = await transaction.rollback();
+      return { ok: false, error: { code: failed.length ? 'chain_incomplete' : error.code ?? 'close_failed', message: `${error.message}${failed.length ? '；需核对：' + failed.join('、') : '；已恢复原状态'}` } };
+    }
+    try { changed({ ...entry, status: 'closed' }); } catch {}
+    return { ok: true, value: { id: entry.id, status: 'closed' } };
+  }
+
+  /**
+   * v12：候选过期出口。候选从未生效，撤销不丢信息。
+   *
+   * 只处理 `created` 早于 `now - days` 的候选；一次最多 50 条，回包带 `remaining` 让面板提示再点一次。
+   *
+   * @param {{ days?: number, project?: string, workspace?: string, scope?: any }} input
+   */
+  async function expireCandidates(input = {}) {
+    const days = Number.isFinite(Number(input.days)) ? Math.max(1, Math.min(3650, Math.trunc(Number(input.days)))) : 30;
+    const cutoff = siyuanStamp(new Date(now() - days * 86_400_000));
+    const notebook = await resolveNotebook();
+    if (!notebook) return { ok: true, value: { expired: 0, ids: [], remaining: 0 } };
+    // P1：不能用 200 条窗口判断积压——候选 >200 时窗口外的老候选永远撤销不到，还会报 remaining=0。
+    // 用 order:'oldest' 分页扫完（上限 2000），保证「最老的先清」。
+    const all = [];
+    let offset = 0;
+    for (let page = 0; page < 10; page += 1) {
+      const listed = await list({ box: notebook, status: 'candidate', limit: MEMORY_LIMITS.maxListLimit, offset, order: 'oldest', scope: input.scope, project: input.project, workspace: input.workspace });
+      if (listed.ok !== true) break;
+      all.push(...listed.value.entries);
+      if (listed.value.hasMore !== true || listed.value.entries.length === 0) break;
+      offset += listed.value.entries.length;
+    }
+    const overdue = all.filter(entry => String(entry.created ?? '') !== '' && String(entry.created) < cutoff);
+    const stale = overdue.slice(0, 50);
+    if (!stale.length) return { ok: true, value: { expired: 0, ids: [], remaining: 0 } };
+    const transaction = mutation('expire-candidates', { id: 'batch', days });
+    try {
+      for (const entry of stale) await transaction.patch(entry.id, { status: 'revoked' });
+      await transaction.commit();
+    } catch (error) {
+      const failed = await transaction.rollback();
+      return { ok: false, error: { code: failed.length ? 'chain_incomplete' : error.code ?? 'expire_failed', message: `${error.message}${failed.length ? '；需核对：' + failed.join('、') : '；已恢复原状态'}` } };
+    }
+    for (const entry of stale) { try { changed({ ...entry, status: 'revoked' }); } catch {} }
+    // remaining 按扫描结果减本次处理量算，不再重新取一次窗口（窗口会低估）。
+    return { ok: true, value: { expired: stale.length, ids: stale.map(entry => entry.id), remaining: Math.max(0, overdue.length - stale.length) } };
   }
 
   async function approvalSelection(entry, input = {}, preview = false) {
@@ -2235,7 +2446,29 @@ export function createMemoryStore(options) {
     const staleStateMs = (Number.isFinite(options.staleStateDays) ? options.staleStateDays : 30) * 86_400_000;
     const idleMs = (Number.isFinite(options.idleDays) ? options.idleDays : 90) * 86_400_000;
 
-    const listed = await list({ limit: MEMORY_LIMITS.maxListLimit, scope: options.scope, project: options.project });
+    // v12：full=true 时用 offset 分页扫全库（最多 5000 条）。原来固定只扫最新 200 条，
+    // 全库 873 条时五项检查等于只覆盖 23%，却照样报「0 个问题」——面板上的全绿是假的。
+    let listed = await list({ limit: MEMORY_LIMITS.maxListLimit, scope: options.scope, project: options.project });
+    if (options.full === true) {
+      // P1 修复：list() 在 offset=0 时会把「还没进索引的写穿缓存条目」补在最前面，
+      // 这些条目会把 SQL 的实际返回条数顶少；offset 若按返回条数递增，被顶掉的 SQL 行就永远扫不到。
+      // 所以这里按「去掉缓存条目后的真实条数」推进 offset，并对缓存条目单独去重。
+      const collected = [...listed.value.entries];
+      const seen = new Set(collected.map(entry => entry.id));
+      const cachedCount = collected.filter(entry => entry.fresh === true).length;
+      let hasMore = listed.value.hasMore === true;
+      let offset = Math.max(0, collected.length - cachedCount);
+      while (hasMore && collected.length < 5000) {
+        const page = await list({ limit: MEMORY_LIMITS.maxListLimit, offset, scope: options.scope, project: options.project });
+        if (page.ok !== true) break;
+        const rows = page.value.entries.filter(entry => !seen.has(entry.id));
+        for (const entry of rows) { collected.push(entry); seen.add(entry.id); }
+        hasMore = page.value.hasMore === true && page.value.entries.length > 0;
+        offset += page.value.entries.length;
+        if (page.value.entries.length === 0) break;
+      }
+      listed = { ok: true, value: { ...listed.value, entries: collected, complete: !hasMore, hasMore } };
+    }
     // 面板横幅要说「已检查 200 / 全库 397」：list() 只给窗口内的条目，全库总数另数一次。
     // 只在样本不完整时数（完整时总数就等于 entries.length），数不出来就退回窗口大小——
     // 统计失败不能让整个体检失败。
@@ -2293,9 +2526,12 @@ export function createMemoryStore(options) {
     }
 
     // 4) 断链：标了 superseded 却没有 superseded-by，或反过来。
+    //    v12：closed（结项）条目虽然也记 supersededBy（「被哪条结项记录收掉」），但那条记录不是它的后继结论，
+    //    不参与断链检查——否则每条结项都会误报「后继条目缺少反向取代链接」。
     const brokenChains = [];
     const byId = new Map(entries.map(entry => [entry.id, entry]));
     for (const entry of entries) {
+      if (entry.status === "closed") continue;
       if (entry.status === "superseded" && entry.supersededBy === "") {
         brokenChains.push({ id: entry.id, statement: entry.statement, reason: "状态是「已被取代」，但没有记录被谁取代" });
       }
@@ -2317,7 +2553,7 @@ export function createMemoryStore(options) {
     // 5) 归档候选：长期没被读过、且不是 active 的条目。
     const archiveCandidates = [];
     for (const entry of entries) {
-      if (entry.status === "active") continue;
+      if (entry.status === "active" || entry.status === "closed") continue;
       const last = parseStamp(entry.lastread) ?? parseStamp(entry.created);
       if (last === null) continue;
       if (at - last < idleMs) continue;
@@ -2330,8 +2566,8 @@ export function createMemoryStore(options) {
     }
 
     // 6) 同项目多任务状态：同 project + workspace 下有多条 active state、主题不止一个。
-    //    v8 起只做**中性统计**（一个项目并行几件事是常态，不是病）：不提供任何批量作废入口，
-    //    也不隐含「该清理」。真实的整理诉求走「显式合并正文」，另立契约。
+    //    v8 起只做**中性统计**（一个项目并行几件事是常态，不是病）。
+    //    v12：改成可操作的结项清单——每个主题一行，面板给「结项」按钮（显式合并，不是自动互相作废）。
     const stateGroups = new Map();
     for (const entry of active) {
       if (entry.type !== 'state') continue;
@@ -2349,7 +2585,9 @@ export function createMemoryStore(options) {
       }
       if (topics.size <= 1) continue;
       multiStateProjects.push({ project: bucket[0].project, workspace: bucket[0].workspace,
-        topics: [...topics.values()].map(entry => ({ id: entry.id, topic: entry.topic ?? '', created: entry.created ?? '', statement: entry.statement })) });
+        topics: [...topics.values()].map(entry => ({ id: entry.id, topic: entry.topic ?? '', created: entry.created ?? '', statement: entry.statement,
+          // 同一主题的 active 条数（正常应当只有 1 条；>1 说明历史脏数据，需要人工处理）
+          activeCount: bucket.filter(item => memoryTopicId(item) === memoryTopicId(entry)).length })) });
     }
     // 主题最多的项目排前面：一眼看出「哪个项目在并行多少件事」。
     multiStateProjects.sort((a, b) => b.topics.length - a.topics.length || a.project.localeCompare(b.project));
@@ -2520,7 +2758,10 @@ export function createMemoryStore(options) {
       // 事实最多，不能全列：被读过的（证明有用）优先两条，其余按当前项目优先、时间倒序补足。
       const facts = lists[3].value.entries;
       const proven = [...facts].filter(entry => entry.refcount > 0).sort((a, b) => b.refcount - a.refcount).slice(0, 2);
-      const picks = [lists[0].value.entries, lists[1].value.entries, lists[2].value.entries, [...proven, ...facts.filter(entry => !proven.includes(entry))]];
+      // v12：当前状态按项目轮转——每个项目先拿最新一条，再按时间补足。
+      // 原来全局按时间取前 3，cz 这种多项目工作区里，一个项目的历史状态能吃掉全部名额。
+      const states = rotateByProject(lists[0].value.entries);
+      const picks = [states, lists[1].value.entries, lists[2].value.entries, [...proven, ...facts.filter(entry => !proven.includes(entry))]];
       const labels = ['当前状态', '偏好', '最近决策', '踩过的坑与事实'], quota = [3, 6, 4, 4];
       const tail = '其他项目和历史条目请按需检索；未命中不代表从未记录。';
       // v9：候选块改到最后分配——v8 它先占约 192 字，把「最近决策 / 坑」的第 3、4 条挤掉了。
@@ -2626,6 +2867,8 @@ export function createMemoryStore(options) {
     catalog: guardConnection(catalog),
     list: guardConnection(list),
     setStatus: guardConnection(serialize(setStatus)),
+    closeState: guardConnection(serialize(closeState)),
+    expireCandidates: guardConnection(serialize(expireCandidates)),
     setProject: guardConnection(serialize(setProject)),
     migrateLegacy: guardConnection(serialize(migrateLegacy)),
     approve: guardConnection(serialize(approve)),
@@ -2658,4 +2901,5 @@ export function createMemoryStore(options) {
     peekBox: () => box,
   };
 }
+
 

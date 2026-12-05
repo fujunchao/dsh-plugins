@@ -18,7 +18,9 @@ const indexHintLine = entry => {
   const type = TYPE_LABELS[entry?.type] ?? String(entry?.type ?? '');
   const project = String(entry?.project ?? '').slice(0, 24);
   const statement = String(entry?.statement ?? '');
-  return '- ' + String(entry?.id ?? '') + ' [' + type + '·' + project + ' · ' + INDEX_MARK + '] ' +
+  // v12：弱相关的条目即使在索引里也要标出来，别让「碰巧提到几个词」看起来像确定命中。
+  const mark = INDEX_MARK + (entry?.weak === true ? ' · 弱相关' : '');
+  return '- ' + String(entry?.id ?? '') + ' [' + type + '·' + project + ' · ' + mark + '] ' +
     statement.slice(0, 60) + (statement.length > 60 ? '…' : '');
 };
 const userText = message => (Array.isArray(message?.content) ? message.content : [])

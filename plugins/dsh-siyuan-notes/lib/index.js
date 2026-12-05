@@ -1485,6 +1485,20 @@ export function createSiYuanRoutes(options = {}) {
             const result = action === 'recover' ? await store.recoverReceipt({ key: body.key, action: body.operation, expectedVersion: body.expectedVersion, confirmedMissing: body.confirmedMissing }) : await store.cleanupReceipts();
             sendJson(res, result.ok ? 200 : 400, result); return;
           }
+          // v12：state 结项（不是「被取代」，是「任务做完了」）。
+          if (action === 'close') {
+            const closed = await store.closeState({ id, expectedRevision: body.expectedRevision });
+            sendJson(res, closed.ok ? 200 : 400, closed); return;
+          }
+          // v12：候选过期出口——把超过 N 天没确认的候选批量撤销（候选从未生效，撤销不丢信息）。
+          if (action === 'expire-candidates') {
+            const expired = await store.expireCandidates({
+              days: body.days, project: typeof body.project === 'string' ? body.project : undefined,
+              workspace: typeof body.workspace === 'string' ? body.workspace : undefined,
+              scope: body.workspace ? await resolveMemoryScope(body.workspace) : undefined,
+            });
+            sendJson(res, expired.ok ? 200 : 400, expired); return;
+          }
           if (action === "reproject") {
             const moved = await store.setProject({
               id,
@@ -1500,7 +1514,7 @@ export function createSiYuanRoutes(options = {}) {
             return;
           }
           if (status === undefined) {
-            sendJson(res, 400, fail("invalid_action", "action 只支持 approve / revoke / restore / supersede / reproject"));
+            sendJson(res, 400, fail("invalid_action", "action 只支持 approve / revoke / restore / supersede / close / expire-candidates / reproject"));
             return;
           }
           const patched = await store.setStatus({
@@ -1535,7 +1549,8 @@ export function createSiYuanRoutes(options = {}) {
         }
 
         if (search.get("view") === "checkup") {
-          const report = await store.checkup({ scope: readScope, project: search.get('project') || undefined });
+          // v12：面板默认全库体检（offset 扫全库），不再只扫最新 200 条。
+          const report = await store.checkup({ scope: readScope, project: search.get('project') || undefined, full: search.get('full') !== 'false' });
           sendJson(res, report.ok ? 200 : 503, report);
           return;
         }
@@ -1561,17 +1576,19 @@ export function createSiYuanRoutes(options = {}) {
               status,
               limit: search.get("limit") ?? undefined,
               offset: search.get("offset") ?? undefined,
+              q: search.get("q") ?? undefined,
             }),
-            store.statusCounts(),
+            // v12：徽标跟随 panel 的工作区 + 项目筛选，不再永远显示全库口径。
+            store.statusCounts({ scope: readScope, ...(search.get('project') ? { project: search.get('project') } : {}) }),
           ]);
           if (listed.ok !== true) { sendJson(res, 503, listed); return; }
           // v10：候选不再被 200 条窗口藏掉——不带 status 时单独带一批（最老的在前，先处理积压）。
           // 候选只在第一页带：翻页时重复带一份没有意义，也会让面板重复渲染候选区块。
           const firstPage = (search.get("offset") ?? "0") === "0";
-          const candidates = status === undefined && firstPage ? await store.list({ status: "candidate", limit: 20, order: "oldest" }) : null;
+          const candidates = status === undefined && firstPage ? await store.list({ status: "candidate", limit: 20, order: "oldest", scope: readScope, project: search.get('project') || undefined }) : null;
           sendJson(res, 200, succeed({
             ...listed.value,
-            byStatus: counts.ok === true ? counts.value : { active: 0, candidate: 0, superseded: 0, revoked: 0 },
+            byStatus: counts.ok === true ? counts.value : { active: 0, candidate: 0, superseded: 0, revoked: 0, closed: 0 },
             ...(candidates !== null && candidates.ok === true ? { candidates: candidates.value.entries } : {}),
           }));
           return;
@@ -1588,12 +1605,14 @@ export function createSiYuanRoutes(options = {}) {
         if (!catalogued.ok) { sendJson(res, 503, catalogued); return; }
         const section = state?.section ?? '';
         sendJson(res, 200, succeed({
+          // 12 = 2026-12-05 契约 v12：state 显式结项（closed）、召回二段式（弱相关）、候选过期出口、
+          // `*` 记忆父工作区可见、注入预算 1500→2800 且当前状态按项目轮转、体检全库化、面板服务端搜索。
           // 11 = 2026-11-22 契约 v11：被动召回的候选池按相关度取（老但更相关的条目不再被时间序截断），
           // 常驻目录行改用全库 COUNT（不再把「最新 200 条窗口」当库存）。
           // 10 = 2026-11-19 契约 v10：同主题候选确认时一并作废、候选不再被 200 条窗口藏掉（candidates/byStatus）、
           // entries 支持 offset 分页、新增 view=scopes；memory_read 受「记录已关闭」约束且一次批量写计数；
           // reconcile 用一条 SQL 对账（20 个 id 从 40 次请求降到 1–2 次）；写入回执带落点。
-          memoryContractVersion: 11,
+          memoryContractVersion: 12,
           catalog: catalogued.value.catalog, box: catalogued.value.box, availability: catalogued.value.availability,
           ring: store.peekRing().length, section, sectionChars: section.length,
           sessionId: state?.sessionId ?? null,
@@ -1909,7 +1928,7 @@ export function firstLine(text, limit = 90) {
  * 导出来是为了让测试和报错文案用同一份清单，不出现「文档说支持、代码没实现」。
  */
 export const MEMORY_WRITE_ARGS = Object.freeze([
-  "type", "project", "text", "statement", "confidence", "global", "topic", "topicId", "evidence", "expectedRevisions", "supersedes",
+  "type", "project", "text", "statement", "confidence", "global", "topic", "topicId", "evidence", "expectedRevisions", "supersedes", "done",
 ]);
 
 /**
@@ -1950,10 +1969,15 @@ export function writeRender(args, value) {
   const kind = { preference: "偏好", fact: "事实", decision: "决策", state: "状态" }[args?.type] ?? args?.type ?? "记忆";
   const result = value?.duplicate
     ? (value?.status === "candidate" ? "已有候选（推断），未重复追加" : "已存在有效记忆，未重复追加")
-    : value?.status === "candidate" ? "已保存为候选（推断），未生效" : "已记住";
+    : value?.status === "candidate" ? "已保存为候选（推断），未生效"
+      : value?.status === "closed" ? "已结项（不再占当前状态名额）" : "已记住";
   const lines = [`${result}（${kind} · ${args?.project ?? "当前项目"}）：${firstLine(args?.text)}`];
   if (Array.isArray(value?.superseded) && value.superseded.length > 0) {
     lines.push(`已把 ${value.superseded.length} 条旧记忆标记为「已被取代」：${value.superseded.join("、")}`);
+  }
+  // v12：结项时同主题旧状态一并置 closed——要说清「收了几条」，别让用户以为它们消失了。
+  if (Array.isArray(value?.closedPrevious) && value.closedPrevious.length > 0) {
+    lines.push(`已把同主题的 ${value.closedPrevious.length} 条旧状态一并结项：${value.closedPrevious.join("、")}`);
   }  // v10：落点写清楚——落点隐式时同一件事会存两份，换个 cwd 就读不到。
   if (value?.placement) {
     const reason = value.placement.global ? "显式全局" : ({ explicit: "指定项目", current: "当前项目" }[value.placement.reason] ?? value.placement.reason ?? "");
@@ -2532,6 +2556,10 @@ export function apply(ctx, config) {
                 items: { type: "string" },
                 description: "被这条取代的旧条目 id，最多 5 个。传了就表示这是修正：旧条目保留并标记作废。",
               },
+              done: {
+                type: "boolean",
+                description: "仅 state：true 表示「这件事做完了」的结项记录——新条目状态是 closed（不占当前状态名额），同主题的旧 active 状态会一并结项。正文仍需 - 下一步：无 与 - 待决：无。",
+              },
             },
             required: ["type", "text"],
             additionalProperties: false,
@@ -2552,7 +2580,7 @@ export function apply(ctx, config) {
             const result = await memory.write({ type: args?.type, project: args?.project, body,
               signal: memorySessions.signal(agent), canWrite: () => !execution?.signal?.aborted && memorySessions.recording(agent), originSessionId: agent?.session?.id,
               topic: args?.topic, topicId: args?.topicId, global: args?.global === true, evidence: args?.evidence, scope, confidence: args?.confidence,
-              supersedes: args?.supersedes, expectedRevisions: args?.expectedRevisions,
+              supersedes: args?.supersedes, expectedRevisions: args?.expectedRevisions, done: args?.done === true,
               source: agent?.session?.id ? 'session:' + agent.session.id : 'tool:memory_write',
             });
             if (!result.ok) return result;

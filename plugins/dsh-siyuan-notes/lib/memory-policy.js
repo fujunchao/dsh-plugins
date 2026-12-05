@@ -85,10 +85,24 @@ export function optOutMessages(messages) {
 export function memoryOptOut(messages, ignored) {
   return optOutMessages(messages).some(text => !ignored?.has(text));
 }
+/** 路径 a 是不是路径 b 的祖先（按目录边界，`/w/cz2` 不是 `/w/cz` 的祖先）。 */
+export const isWorkspaceAncestor = (ancestor, descendant) => {
+  const up = scopePath(ancestor), down = scopePath(descendant);
+  if (!up || !down || up === down) return false;
+  // 盘符根（`d:`）与 Unix 根（`/`）不能当可见范围：那不是「父工作区」，是整块盘。
+  if (/^[a-z]:$/iu.test(up) || up === '/') return false;
+  return down.startsWith(up.replace(/\/+$/u, '') + '/');
+};
+
 export function applicableMemory(entry, scope) {
   if (entry.project === '*' && (!entry.workspace || entry.workspace === '*')) return true;
   if (!scope || !entry.workspace) return false;
-  if (entry.project === '*') return scopePath(entry.workspace) === scopePath(scope.workspace);
+  // v12：`*` 条目在「同一工作区」与「其子目录工作区」都可见。父工作区写的通用记忆
+  // （如 cz 根的 76 条）在 cz/dsh-plugins 这类子项目 session 里原来一条都看不到。
+  if (entry.project === '*') {
+    const own = scopePath(entry.workspace), here = scopePath(scope.workspace);
+    return own === here || isWorkspaceAncestor(own, here);
+  }
   const root = scope.projectRoots?.[entry.project];
   return Boolean(root && scopePath(root) === scopePath(entry.workspace) &&
     (scope.project === '*' || scope.project === entry.project));
@@ -120,7 +134,11 @@ export function validateMemory(input, { maxChars = 4000 } = {}) {
   if (type === 'state' && (!topic || !/^.+\n[\s\S]*^- 下一步：\S.*/mu.test(body) || !/^- 待决：\S.*/mu.test(body))) {
     throw new MemoryError('invalid_state', '状态必须指定 topic，并包含结论、- 下一步：和- 待决：三段非空内容');
   }
-  const workspace = project === '*' ? (input.global === true ? '*' : scopePath(input.scope?.workspace || input.workspace || 'unassigned')) :
+  // v12：通用记忆（`*`）优先落「容器目录」——在 cz/dsh-plugins 里写，落点是 cz 而不是子目录。
+  // 只有显式传 workspace（用户/面板指定了范围）或没有 container 时才退回原逻辑。
+  const container = !input.workspace && typeof input.scope?.container === 'string' && input.scope.container !== ''
+    ? input.scope.container : null;
+  const workspace = project === '*' ? (input.global === true ? '*' : scopePath(container ?? input.scope?.workspace ?? input.workspace ?? 'unassigned')) :
     scopePath(input.scope?.projectRoots?.[project] ?? input.workspace ?? '');
   const status = confidence === 'inferred' || input.status === 'candidate' ? 'candidate' : 'active';
   const entry = { type, body, statement: body.split('\n')[0].slice(0, 200), project, workspace, topic, confidence, source, evidence, status };
@@ -148,7 +166,15 @@ export async function resolveMemoryScope(cwd) {
   }
   if (projectRoot) {
     const name = path.basename(projectRoot);
-    return { workspace: scopePath(projectRoot), project: name, projects: ['*', name], projectRoots: { [name]: scopePath(projectRoot) } };
+    // v12：通用记忆（project='*'）的落点用「容器目录」而不是写入时 cwd。
+    // cz/dsh-plugins 的父目录 cz 不是项目本身 → 容器是 cz；这样在子项目里写的通用记忆
+    // 不会被困在子目录，父工作区与兄弟项目都能看到（可见性由 applicableMemory 放宽）。
+    // 盘符根不是有效容器：它会被 isWorkspaceAncestor 拒绝，落进去等于谁都看不见。
+    let container = scopePath(projectRoot);
+    const parent = path.dirname(projectRoot);
+    const parentIsDriveRoot = /^[a-z]:[\\/]?$/iu.test(parent);
+    if (parent !== projectRoot && !parentIsDriveRoot && !(await isProject(parent))) container = scopePath(parent);
+    return { workspace: scopePath(projectRoot), project: name, projects: ['*', name], projectRoots: { [name]: scopePath(projectRoot) }, container };
   }
   const projectRoots = {};
   for (const entry of (await fs.readdir(root, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -156,5 +182,6 @@ export async function resolveMemoryScope(cwd) {
     const dir = path.join(root, entry.name);
     if (await isProject(dir)) projectRoots[entry.name] = scopePath(await fs.realpath(dir));
   }
-  return { workspace: scopePath(root), project: '*', projects: ['*', ...Object.keys(projectRoots)], projectRoots };
+  return { workspace: scopePath(root), project: '*', projects: ['*', ...Object.keys(projectRoots)], projectRoots, container: scopePath(root) };
 }
+

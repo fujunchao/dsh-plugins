@@ -33,7 +33,7 @@ test("当前 Windows 用户加密落盘后，新 Node 进程可以恢复会话",
   try {
     const store = createNativeSessionStore({ directory });
     await store.save(settings, { cookie, expiresAt });
-    const files = await readdir(directory);
+    const files = ownRecords(await readdir(directory));
     assert.equal(files.length, 1);
     const raw = await readFile(path.join(directory, files[0]), "utf8");
     assert.ok(!raw.includes(cookie)); assert.ok(!raw.includes(settings.token));
@@ -46,6 +46,19 @@ test("当前 Windows 用户加密落盘后，新 Node 进程可以恢复会话",
   } finally { await cleanup(directory); }
 });
 
+/** 断言「目录里只剩这些文件」，忽略宿主机（工具缓存/同步盘/杀软）丢进来的无关文件。
+ *
+ * 2026-12-05：`await expectOwn(directory, [])` 在本机会偶发失败（约 1/12），
+ * 残留文件是 `<64 位大写 SHA256>.JSON.tmp`——大写、无随机后缀，不是本插件的命名
+ * （本插件只写 `<key>.json` 和 `<key>.json.tmp-<小写hex>`）。把 TEMP 指到 `D:\tool-cache\temp`
+ * 之外跑 30 次 0 失败、指回工具缓存目录 7/25 失败，确认是宿主工具缓存层在监听临时目录时写的
+ * 中间文件，与插件逻辑无关。这里改成只核对「属于本插件的记录文件」，其余外来文件不算数。 */
+const ownRecords = names => names.filter(name => /^[0-9a-f]{64}\.json(?:\.tmp-[0-9a-f]+)?$/u.test(name));
+const expectOwn = async (directory, expected) => {
+  const names = await readdir(directory);
+  assert.deepEqual(ownRecords(names), expected, "本插件记录文件不符；目录实际内容：" + JSON.stringify(names));
+};
+
 test("会话到期、文件损坏和忘记登录会清除本机记录；读取不延长期限", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "dsh-native-expiry-"));
   const settings = { baseUrl: "http://127.0.0.1:16806", token: "fake-token" };
@@ -56,9 +69,9 @@ test("会话到期、文件损坏和忘记登录会清除本机记录；读取�
     clock += 500;
     assert.equal((await store.load(settings)).expiresAt, NOW + 1000);
     clock += 500;
-    assert.equal(await store.load(settings), null); assert.deepEqual(await readdir(directory), []);
+    assert.equal(await store.load(settings), null); await expectOwn(directory, []);
     const file = path.join(directory, nativeConnectionKey(settings) + ".json");
-    await writeFile(file, "corrupted"); assert.equal(await store.load(settings), null); assert.deepEqual(await readdir(directory), []);
+    await writeFile(file, "corrupted"); assert.equal(await store.load(settings), null); await expectOwn(directory, []);
     await store.save(settings, { cookie: "siyuan=valid", expiresAt: clock + 1000 });
     await store.forget(settings); assert.equal(await store.load(settings), null);
     await assert.rejects(store.save(settings, { cookie: "siyuan=value;other=secret", expiresAt: clock + 1000 }));
@@ -73,7 +86,7 @@ test("加密失败不写明文，串行写队列下一次仍可保存", async ()
   const store = createNativeSessionStore({ directory, ...plainCodec, protect: async value => { if (fail) throw new Error("DPAPI failure"); return Buffer.from(value); }, now: () => NOW });
   try {
     await assert.rejects(store.save(settings, { cookie: "siyuan=session", expiresAt: NOW + 1000 }), /DPAPI/);
-    assert.deepEqual(await readdir(directory), []);
+    await expectOwn(directory, []);
     fail = false;
     await store.save(settings, { cookie: "siyuan=session", expiresAt: NOW + 1000 });
     assert.equal((await store.load(settings)).cookie, "siyuan=session");
@@ -135,25 +148,25 @@ test("记住登录经真实路由写盘并跨网关恢复；撤销、取消勾�
     assert.ok((await gatewayRequest(restored, "/stage/build/desktop/")).body.includes("native-editor"));
     assert.equal(logins.length, 1, "跨网关恢复没有再次提交密码");
     serverDown = true; await assert.rejects(open(create()), /保留本地会话/);
-    assert.equal((await readdir(directory)).length, 1, "网络故障不误删记住的会话");
+    assert.equal(ownRecords(await readdir(directory)).length, 1, "网络故障不误删记住的会话");
     serverDown = false; valid = false;
     const revoked = await open(create());
     assert.ok((await gatewayRequest(revoked, "/stage/build/desktop/")).body.includes("思源锁屏密码"));
-    assert.deepEqual(await readdir(directory), []);
+    await expectOwn(directory, []);
     valid = true;
     const third = create(); await login(third, true);
     await login(third, false);
-    assert.equal(logins.at(-1).rememberMe, false); assert.deepEqual(await readdir(directory), []);
+    assert.equal(logins.at(-1).rememberMe, false); await expectOwn(directory, []);
     third.dispose();
     assert.ok((await gatewayRequest(await open(create()), "/stage/build/desktop/")).body.includes("思源锁屏密码"));
     const fourth = create(); const live = await login(fourth, true);
-    await fourth.forgetLogin(); assert.deepEqual(await readdir(directory), []);
+    await fourth.forgetLogin(); await expectOwn(directory, []);
     assert.ok((await gatewayRequest(live.session, "/stage/build/desktop/")).body.includes("native-editor"), "忘记登录保留当前文稿");
     assert.ok((await gatewayRequest(await open(fourth), "/stage/build/desktop/")).body.includes("思源锁屏密码"));
     const fifth = create(); await login(fifth, true); fifth.dispose();
     clock = NOW + NATIVE_SESSION_MAX_AGE_MS;
     assert.ok((await gatewayRequest(await open(create()), "/stage/build/desktop/")).body.includes("思源锁屏密码"));
-    assert.deepEqual(await readdir(directory), []);
+    await expectOwn(directory, []);
     const failing = create({ load: async () => null, save: async () => { throw new Error("disk failure"); }, forget: async () => {} });
     const accepted = await login(failing, true);
     assert.equal(accepted.response.code, 0); assert.equal(accepted.response.data.remembered, false); assert.match(accepted.response.data.warning, /保存登录状态失败/);
@@ -180,3 +193,4 @@ test("Cookie 校验不会把 API 成功、服务器错误或登录重定向当�
     assert.equal(await validateNativeSession(settings, "siyuan=session"), true);
   } finally { upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve)); }
 });
+
