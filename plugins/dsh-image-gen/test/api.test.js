@@ -54,6 +54,31 @@ function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json" } });
 }
 
+test("buildBody rejects a blank model instead of letting it reach the endpoint", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    assert.fail("fetch must not run when the model is missing");
+  };
+  try {
+    await generateImages({
+      baseURL: "https://gw.example/v1",
+      apiKey: "sk-test",
+      model: "   ",
+      prompt: "x",
+      n: 1,
+      size: "auto",
+      timeoutSeconds: 10,
+    });
+    assert.fail("unreachable");
+  } catch (error) {
+    assert.ok(error instanceof ImageApiError);
+    assert.equal(error.code, "INVALID_INPUT");
+    assert.match(error.message, /model/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("generateImages sends Authorization + minimal body and decodes b64 results", async () => {
   const calls = [];
   const originalFetch = globalThis.fetch;

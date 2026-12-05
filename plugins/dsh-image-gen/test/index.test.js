@@ -171,6 +171,51 @@ test("edit_image resolves relative inputs and rejects missing files", async () =
   }
 });
 
+test("generate_image and edit_image each send the configured model", async () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), "dsh-image-gen-ws-"));
+  writeFileSync(path.join(workspace, "input.png"), PNG_1X1);
+  const ctx = makeCtx({
+    credentials: { resolve: async () => ({ value: "sk-gw" }) },
+    workspaceRoot: workspace,
+  });
+  // 事故回归：model 只存在于 Config/eff 里，从未写进 request，于是
+  // /images/generations 的 JSON 丢字段、/images/edits 的 multipart 发 "undefined"。
+  apply(ctx, makeConfig({ model: "gpt-image-2.6" }));
+  const generate = ctx.registered.find((entry) => entry.name === "generate_image");
+  const edit = ctx.registered.find((entry) => entry.name === "edit_image");
+
+  const originalFetch = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (url, init) => {
+    if (init.body instanceof FormData) {
+      seen.push({ url: String(url), model: init.body.get("model") });
+    } else {
+      seen.push({ url: String(url), model: JSON.parse(init.body).model });
+    }
+    return jsonResponse({ data: [{ b64_json: PNG_1X1.toString("base64") }] });
+  };
+  try {
+    const generated = await generate.execute(
+      { prompt: "a cat" },
+      { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+    );
+    assert.equal(generated.ok, true, generated.error);
+    const edited = await edit.execute(
+      { imagePaths: ["input.png"], prompt: "repaint" },
+      { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+    );
+    assert.equal(edited.ok, true, edited.error);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].url, "https://gw.example/v1/images/generations");
+  assert.equal(seen[0].model, "gpt-image-2.6");
+  assert.equal(seen[1].url, "https://gw.example/v1/images/edits");
+  assert.equal(seen[1].model, "gpt-image-2.6");
+});
+
 test("pre-aborted signal short-circuits with an interrupted error", async () => {
   const ctx = makeCtx({
     credentials: { resolve: async () => ({ value: "sk-gw" }) },
@@ -189,6 +234,32 @@ test("invalid size returns INVALID_INPUT text, not a thrown error", async () => 
   const result = await tool.execute({ prompt: "a cat", size: "wide" }, { signal: new AbortController().signal });
   assert.equal(result.ok, false);
   assert.match(result.error, /size/);
+});
+
+test("POST /test sends the configured model to the endpoint", async () => {
+  const handler = createTestApiHandler(
+    () => plainOptions,
+    async () => ({ apiKey: "sk-secret-value", source: "OPENAI_API_KEY" }),
+  );
+  const originalFetch = globalThis.fetch;
+  let sent;
+  globalThis.fetch = async (url, init) => {
+    sent = { url: String(url), body: JSON.parse(init.body) };
+    return jsonResponse({ data: [{ b64_json: PNG_1X1.toString("base64") }] });
+  };
+  try {
+    const res = mockRes();
+    await handler(
+      { method: "POST", url: `${TEST_API_PREFIX}/test`, socket: { remoteAddress: "127.0.0.1" } },
+      res,
+    );
+    const payload = JSON.parse(res.body);
+    assert.equal(payload.ok, true, payload.error);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(sent.url, "https://gw.example/v1/images/generations");
+  assert.equal(sent.body.model, "gpt-image-2.5");
 });
 
 function mockRes() {

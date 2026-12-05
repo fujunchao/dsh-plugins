@@ -190,7 +190,14 @@ async function decodeItems(items, { baseURL, apiKey, timeoutSeconds, signal, lab
 
 /** 组装请求体：auto 档位不发送（兼容不支持这些字段的端点/模型），png 为默认格式也不发送。 */
 function buildBody(options) {
-  const body = { model: options.model, prompt: options.prompt, n: options.n };
+  // model 必须显式且非空：JSON 请求里 undefined 会被 JSON.stringify 静默丢掉，
+  // multipart 里 FormData 却会把它变成字符串 "undefined" 发给端点（真实事故：
+  // edit_image 报 "unsupported image model"，而 generate_image 只是碰巧能跑）。
+  const model = String(options.model ?? "").trim();
+  if (model.length === 0) {
+    throw new ImageApiError("未配置图片模型（model）：请在插件设置里填写端点支持的图片模型名。", "INVALID_INPUT");
+  }
+  const body = { model, prompt: options.prompt, n: options.n };
   const size = validateSize(options.size);
   if (size !== "auto") body.size = size;
   if (options.quality !== undefined && options.quality !== "auto") body.quality = options.quality;
@@ -258,11 +265,13 @@ export async function editImages(options, signal) {
     files.push({ name: path.basename(imagePath), buffer, mime: kind.mime });
   }
 
-  const form = new FormData();
-  form.append("model", options.model);
-  form.append("prompt", options.prompt);
-  form.append("n", String(options.n));
+  // buildBody 先跑：model 为空时在这里就报 INVALID_INPUT，而不是把字符串
+  // "undefined" 当成模型名发出去（multipart 的 FormData.append 会把 undefined 字面量化）。
   const body = buildBody(options);
+  const form = new FormData();
+  form.append("model", body.model);
+  form.append("prompt", body.prompt);
+  form.append("n", String(body.n));
   if (body.size !== undefined) form.append("size", body.size);
   if (body.quality !== undefined) form.append("quality", body.quality);
   if (body.background !== undefined) form.append("background", body.background);

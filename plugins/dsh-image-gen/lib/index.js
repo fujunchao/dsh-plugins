@@ -305,6 +305,7 @@ export function apply(ctx, config) {
       const request = {
         baseURL: options.baseURL,
         apiKey,
+        model: eff.model,
         prompt,
         n: eff.n,
         size: eff.size,
@@ -457,6 +458,7 @@ export function createTestApiHandler(readOptions, resolveKey) {
           {
             baseURL: options.baseURL,
             apiKey,
+            model: options.model,
             prompt: "A minimal red circle centered on a white background, flat design",
             n: 1,
             size: "1024x1024",
