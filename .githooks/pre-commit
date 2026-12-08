@@ -1,0 +1,81 @@
+#!/bin/sh
+# Refuse a commit that would publish this machine's real values.
+#
+# `.gitignore` is the first line of defence, but it is a pattern list this script cannot
+# prove correct — and `git add -f` walks straight past it. The one thing that cannot be
+# talked past is the staged tree itself, so this hook looks at what is actually about to
+# be committed rather than at the rules meant to keep it out.
+#
+# Two questions, both about the staged content:
+#   1. Is a file that carries the real values staged at all? (market.sources.local.json
+#      and every copy of it — backups, editor leftovers, a second copy from a script.)
+#   2. Does any staged text contain one of the real values, whatever the file is named?
+#
+# Bypass with `git commit --no-verify` only when you have verified the staged tree by hand.
+set -eu
+
+cd "$(git rev-parse --show-toplevel)"
+
+SOURCES=market.sources.local.json
+
+fail() {
+  printf '\n  pre-commit: %s\n\n' "$1" >&2
+  exit 1
+}
+
+# Collect the staged paths once; both checks read this list.
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+if [ -z "$staged" ]; then
+  exit 0
+fi
+
+# 1. The scrub table names the real values, so neither it nor a copy of it may be staged.
+stem=$(printf '%s' "$SOURCES" | sed 's/\.[^.]*$//')
+copy=$(printf '%s\n' "$staged" | grep -E "(^|/)$(echo "$stem" | sed 's/[.[\*^$]/\\&/g')" || true)
+if [ -n "$copy" ]; then
+  printf '\n  pre-commit: this commit stages a copy of %s:\n' "$SOURCES" >&2
+  printf '%s\n' "$copy" | sed 's/^/    /' >&2
+  fail "it holds the real values behind the scrub table; unstage it and add it to .gitignore"
+fi
+
+if [ ! -f "$SOURCES" ]; then
+  # No scrub table on this machine (CI, a fresh clone): there are no values to search for.
+  exit 0
+fi
+
+# Extract the real values without writing them anywhere and without putting them on a
+# command line — they must never reach this terminal, a log, or a process listing.
+values=$(node -e '
+  const fs = require("node:fs")
+  const raw = JSON.parse(fs.readFileSync(process.argv[1], "utf8"))
+  process.stdout.write(Object.keys(raw.scrub ?? {}).join("\n"))
+' "$SOURCES")
+
+if [ -z "$values" ]; then
+  exit 0
+fi
+
+# 2. Search staged text for each real value. `git grep --cached` reads the index, not the
+# working tree, so an unstaged edit cannot hide a leak and an unrelated dirty file cannot
+# raise a false alarm.
+leaked=""
+old_ifs=$IFS
+IFS='
+'
+for value in $values; do
+  [ -z "$value" ] && continue
+  hit=$(git grep --cached -l -F -- "$value" -- . 2>/dev/null || true)
+  if [ -n "$hit" ]; then
+    leaked="$leaked$hit
+"
+  fi
+done
+IFS=$old_ifs
+
+if [ -n "$leaked" ]; then
+  printf '\n  pre-commit: staged files contain a real value from %s:\n' "$SOURCES" >&2
+  printf '%s' "$leaked" | sort -u | sed 's/^/    /' >&2
+  fail "the value must never leave this machine; scrub it (npm run sync:snapshot) before committing"
+fi
+
+exit 0

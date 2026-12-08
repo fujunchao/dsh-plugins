@@ -12,11 +12,12 @@
 // the gate lives where the working copies are.
 import fs from 'node:fs'
 import path from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 import {
-  exportCoverage, firstDifference, isText, manifestFieldsDiffering, mergeManifest, nextVersion, normaliseEol,
-  ownedDirectories, ownedFiles, readJson, readLocalSources, scrubText, snapshotDirectories, walkFiles,
+  SOURCES_FILE, exportCoverage, firstDifference, isText, manifestFieldsDiffering, mergeManifest, nextVersion,
+  normaliseEol, ownedDirectories, ownedFiles, readJson, readLocalSources, scrubText, snapshotDirectories, walkFiles,
 } from './local-sources.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -110,6 +111,54 @@ for (const directory of fs.readdirSync(path.join(root, 'plugins'), { withFileTyp
   if (!directory.isDirectory()) continue
   if (mapped.has(path.join(root, 'plugins', directory.name))) continue
   notes.push(`plugins/${directory.name} is not named in market.sources.local.json; its code is not compared`)
+}
+
+// The scrub table itself holds the real values, so the file that names them must be
+// uncommittable — and so must every copy of it. A dated backup (`…json.bak-20261208`)
+// sitting beside the original is the exact shape of this mistake: `.gitignore` used to
+// name the file exactly, so only the original was ignored and the backup was committable
+// with the same real values inside it.
+//
+// Ask git rather than pattern-match the ignore rules myself: `git add -f` and a
+// mistyped pattern both defeat the rules, and only git knows what it would really stage.
+// `git check-ignore --quiet` exits 0 when the path IS ignored, 1 when it is not.
+function isGitignored(file) {
+  try {
+    execFileSync('git', ['check-ignore', '--quiet', '--', file], { cwd: root, stdio: 'ignore' })
+    return { ignored: true }
+  } catch (error) {
+    // 1 is git's "not ignored". Anything else is git failing, which must not read as a pass.
+    if (error?.status === 1) return { ignored: false }
+    return { ignored: false, failed: String(error?.message ?? error).split('\n')[0] }
+  }
+}
+
+const sourcesFile = path.join(root, SOURCES_FILE)
+if (fs.existsSync(sourcesFile)) {
+  const tracked = execFileSync('git', ['ls-files', '--', SOURCES_FILE], { cwd: root, encoding: 'utf8' }).trim()
+  if (tracked !== '') {
+    drift.push(`${SOURCES_FILE} is tracked by git; it names the real values behind the scrub table`)
+  }
+  const selfCheck = isGitignored(SOURCES_FILE)
+  if (selfCheck.failed !== undefined) {
+    drift.push(`cannot ask git whether ${SOURCES_FILE} is ignored: ${selfCheck.failed}`)
+  } else if (!selfCheck.ignored) {
+    drift.push(`${SOURCES_FILE} is not ignored by git; add it to .gitignore before it is committed`)
+  }
+  // Every sibling that carries the same stem — backups, editor leftovers, a second copy
+  // made by a script — must be ignored too, because each one holds the same real values.
+  const stem = path.parse(SOURCES_FILE).name
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isFile() || entry.name === SOURCES_FILE) continue
+    if (!entry.name.startsWith(stem)) continue
+    const verdict = isGitignored(entry.name)
+    if (verdict.failed !== undefined) {
+      drift.push(`cannot ask git whether ${entry.name} is ignored: ${verdict.failed}`)
+      continue
+    }
+    if (verdict.ignored) continue
+    drift.push(`${entry.name} is a copy of ${SOURCES_FILE} that git would stage; .gitignore must cover "${stem}*"`)
+  }
 }
 
 for (const note of notes) console.log(`note  ${note}`)

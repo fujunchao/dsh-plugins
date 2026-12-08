@@ -1,0 +1,12 @@
+# Line endings, stated once so no checkout can silently break the guard.
+#
+# This repository is authored on Windows with core.autocrlf=true, so every text file
+# lands as CRLF by default. That is fine for JavaScript and Markdown, and fatal for a
+# POSIX shell script: a CRLF `pre-commit` has "#!/bin/sh\r" as its first line, the kernel
+# looks for an interpreter literally named "sh\r", and git skips the hook with a message
+# most people never read. The guard would be present, committed and silently inert.
+#
+# Pin the hooks to LF in the repository itself, so the rule travels with the checkout
+# instead of depending on each machine's core.autocrlf.
+.githooks/** text eol=lf
+*.sh text eol=lf

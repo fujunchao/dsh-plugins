@@ -16,6 +16,8 @@
     "check:packages": "node scripts/check-packages.mjs",
     "check:profile": "node scripts/check-profile-rows.mjs",
     "refresh:vendor": "node scripts/refresh-vendor.mjs",
+    "install:hooks": "node scripts/install-hooks.mjs",
+    "prepare": "node scripts/install-hooks.mjs",
     "scrub:snapshot": "node scripts/scrub-snapshot.mjs",
     "sync:snapshot": "node scripts/sync-snapshot.mjs",
     "test": "node scripts/test-all.mjs",

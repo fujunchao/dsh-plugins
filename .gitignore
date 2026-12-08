@@ -5,15 +5,28 @@ node_modules/
 docs/index.json
 docs/icons/
 
-# this machine's working copies and the values they must not publish
-market.sources.local.json
+# this machine's working copies and the values they must not publish.
+# The trailing `*` is load-bearing, not cosmetic: a dated copy such as
+# market.sources.local.json.bak-20261208 holds the same real values and would
+# otherwise be committable. Ignore every sibling variant, not just the exact name.
+market.sources.local.json*
 
-# local scratch state
+# local scratch state.
+# These mirror isScratch() in scripts/local-sources.mjs on purpose: anything the
+# packaging scripts refuse to treat as package content must also be uncommittable,
+# or the two rules drift apart and a backup slips through one of them.
 *.log
 *.tmp
+*.bak
+*.bak-*
+*.orig
+*.rej
+*.swp
+*~
 .test-failures/
 .DS_Store
 Thumbs.db
+desktop.ini
 .plugin-market-cache/
 
 # editor and tooling

@@ -81,6 +81,25 @@
   本机路径（需要举例时用 `~/.dsh/plugins/...`）。
 - LICENSE 用仓库根目录同一份 MIT 文本，版权行统一写 `Copyright (c) 2026 dsh-plugins contributors`；**不要写个人姓名**，`package.json` 也不要加 `author` 字段（市场卡片是匿名来源）。
 - `.gitignore` 至少包含 `node_modules/`、`*.bak-*`、`.local/`、`dist/`、`coverage/`。
+- **脱敏表的忽略规则必须写成前缀形式**：`market.sources.local.json*`，不是精确文件名。精确文件名只挡原文件，旁边的 `market.sources.local.json.bak-20261208` 带着**同样的真值**却可以被 `git add`。这一条是用真值泄露风险换来的，不是格式偏好。
+
+### 提交前的三道闸
+
+`.gitignore` 只是一串模式，证明不了自己是对的：模式写错、`git add -f`、别名路径都能绕过它。所以真值保护另有独立的两道，**都不依赖忽略表**：
+
+| 闸 | 位置 | 问的问题 |
+|---|---|---|
+| 忽略表 | `.gitignore` | 这类文件默认进不进 git |
+| 本机门禁 | `npm run check:drift` | 用 `git check-ignore` 让 **git 自己**回答「脱敏表及其每个副本是否真被忽略」，答不了也算红 |
+| 提交拦截 | `.githooks/pre-commit` | 看**暂存区实际内容**：脱敏表的任何副本被暂存就拦；任何暂存文本里出现真值也拦 |
+
+启用提交拦截（每台克隆机器做一次，`core.hooksPath` 不会跟着仓库走）：
+
+```powershell
+git config core.hooksPath .githooks
+```
+
+`pre-commit` 从 `market.sources.local.json` 读取真值后**只用于比对**，从不打印：失败信息里只有文件名，没有值本身。没有这个文件时（CI、新克隆）它直接放行——那时本来就没有真值可查。绕过它需要显式 `git commit --no-verify`，那是「我已手工核对过暂存区」的声明。
 
 ## 6. 发布：工作副本 → 快照
 
