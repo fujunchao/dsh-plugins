@@ -57,10 +57,10 @@ function createPluginContext() {
   return { ctx, tools, sections };
 }
 
-test("apply 注册三个工具与一段指引", () => {
+test("apply 注册四个工具与一段指引", () => {
   const { ctx, tools, sections } = createPluginContext();
   apply(ctx, { redactSecrets: false });
-  assert.deepEqual([...tools.keys()].sort(), ["session_find", "session_projects", "session_read"]);
+  assert.deepEqual([...tools.keys()].sort(), ["session_find", "session_grep", "session_projects", "session_read"]);
   assert.equal(sections.length, 1);
   assert.equal(sections[0].name, "tool:session-lens");
   assert.ok(sections[0].text.includes('scope="all"'), sections[0].text);
@@ -72,6 +72,21 @@ test("工具描述的第一句就写清作用域边界", () => {
   assert.ok(tools.get("session_find").description.includes('scope="all"'));
   assert.ok(tools.get("session_projects").description.includes("EVERY project"));
   assert.ok(tools.get("session_read").description.includes("any session") || tools.get("session_read").description.includes("including sessions from other projects"));
+});
+
+test("描述如实区分 FTS 与字面子串：不把 session_find 说成 substring scan", () => {
+  const { ctx, tools } = createPluginContext();
+  apply(ctx, {});
+  const findQuery = tools.get("session_find").parameters.properties.query.description;
+  // 允许出现 "not a substring scan" 这样的否定说明，但不许把它当成自己的能力来宣称。
+  assert.ok(/not a substring scan/i.test(findQuery), `应显式否认子串扫描：${findQuery}`);
+  assert.ok(!/^literal text to match \(case-insensitive substring/i.test(findQuery), findQuery);
+  assert.ok(/fts5/i.test(findQuery), findQuery);
+  assert.ok(/session_grep/.test(findQuery), findQuery);
+
+  const grep = tools.get("session_grep");
+  assert.ok(/substring/i.test(grep.description), grep.description);
+  assert.ok(/cjk/i.test(grep.description), grep.description);
 });
 
 test("注册的定义可被工具注册表消费：schema 是对象根且封闭", () => {

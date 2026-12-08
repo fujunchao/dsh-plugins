@@ -1,8 +1,11 @@
 /**
- * 三个工具的定义。
+ * 四个工具的定义。
  *
  * 描述的第一句**必须是可判定的作用域边界**（“本工作区” vs “本机每个项目”）——这是
  * 模型区分本插件与官方 `session_*` 五件套的唯一可靠依据，名字前缀做不到这件事。
+ *
+ * 描述还必须说清**匹配方式**：`session_find` 走 FTS5 分词，`session_grep` 走字面子串。
+ * 两者搞混的代价很具体——中文两字词在 FTS 下的召回是 0.02%，模型会以为“真的没有”。
  *
  * 参数 schema 手写成标准 JSON Schema（`type` / `properties` / `required` /
  * `additionalProperties` / `enum`），因为这层不导入任何 `@deepseek-ai/*` 包。
@@ -51,7 +54,10 @@ export const TOOLS = Object.freeze([
       properties: {
         query: {
           type: "string",
-          description: "Literal text to match (case-insensitive substring scan, not semantic search).",
+          description:
+            "Text to search for, matched as FTS5 tokens (not a substring scan, not semantic search). " +
+            "Short Chinese terms usually miss: the unicode61 tokenizer treats a whole CJK run as one token. " +
+            "Use session_grep when a search here comes back empty.",
         },
         scope: {
           type: "string",
@@ -65,6 +71,59 @@ export const TOOLS = Object.freeze([
         limit: {
           type: "integer",
           description: "Maximum number of sessions to return.",
+        },
+        include_secrets: {
+          type: "boolean",
+          description: "Return snippets unmasked. Off by default; only when the exact value is required.",
+        },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "session_grep",
+    description:
+      "Literal substring search over session event text — the CJK-safe counterpart of session_find. " +
+      "Scope: one session by default (the caller's own, or the given session_id); pass scope=\"workspace\" " +
+      'or scope="all" to scan across sessions, which is budgeted and reports how many sessions it covered. ' +
+      "Use it whenever session_find / session_event_search miss a short Chinese term: those use FTS5 token " +
+      "matching, whose unicode61 tokenizer treats a whole CJK run as one token, so two-character words are " +
+      'almost never found (measured recall: 客户 0.02%, 产品 3.4%). Matching here is a real substring test ' +
+      '(case-insensitive, whitespace-flexible), so any fragment matches. ' +
+      "Returns the step label, seq, event type and a snippet for each hit.",
+    isConcurrencySafe: false,
+    parameters: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description: "Literal text to find. Whitespace-separated parts match with any gap between them.",
+        },
+        session_id: {
+          type: "string",
+          description: 'Session id or dsh-session: reference. Only used when scope is "session" (the default). Omit to search the calling session.',
+        },
+        scope: {
+          type: "string",
+          enum: ["session", "workspace", "all"],
+          description:
+            '"session" (default) searches one session; "workspace" scans the caller workspace\'s sessions newest-first; ' +
+            '"all" scans every project on this machine.',
+        },
+        type: {
+          type: "array",
+          items: { type: "string" },
+          description: 'Only match these event types, e.g. ["tool/result", "assistant/message"].',
+        },
+        surface: {
+          type: "array",
+          items: { type: "string", enum: ["current", "shadowed", "log-only"] },
+          description: "Only match events with these surface states.",
+        },
+        limit: {
+          type: "integer",
+          description: "Maximum number of hits (session scope) or matched sessions (cross-session scope).",
         },
         include_secrets: {
           type: "boolean",

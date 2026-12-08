@@ -19,6 +19,16 @@ export const DEFAULTS = Object.freeze({
   maxReadBytes: 64 * 1024,
   /** `session_find` 一次最多返回多少个会话命中。 */
   maxFindResults: 10,
+  /** `session_grep` 一次最多展示多少个命中会话。 */
+  maxGrepResults: 10,
+  /**
+   * `session_grep` 跨会话检索时，最多扫多少个会话（按最近创建排序往前扫）。
+   *
+   * 子串匹配没有索引可用：每次都要把会话日志解码一遍，实测约 340ms/会话，
+   * 且是 CPU 密集的，并发帮不上忙。所以默认值取 20（最坏约 7 秒），
+   * 而不是让「搜一次」变成几十秒的等待。
+   */
+  maxGrepScanSessions: 20,
   /** `session_find` / `session_read` 是否需要显式 `includeSubagents` 才下钻子会话。 */
   includeSubagentsDefault: false,
   /** `session_projects` 一次最多列多少个项目。 */
@@ -35,6 +45,8 @@ export const DEFAULTS = Object.freeze({
 const RANGES = Object.freeze({
   maxReadBytes: [4 * 1024, 1024 * 1024],
   maxFindResults: [1, 50],
+  maxGrepResults: [1, 50],
+  maxGrepScanSessions: [1, 400],
   maxProjects: [1, 200],
   maxSessionsPerProject: [1, 100],
   maxOutlineLines: [10, 500],

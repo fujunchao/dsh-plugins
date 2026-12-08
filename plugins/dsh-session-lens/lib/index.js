@@ -1,7 +1,8 @@
 /**
  * dsh-session-lens — 跨项目只读会话浏览（模型工具）。
  *
- * 三个工具：`session_projects`（项目目录）、`session_find`（跨区检索）、`session_read`（按层/轮次阅读）。
+ * 四个工具：`session_projects`（项目目录）、`session_find`（跨区检索）、
+ * `session_grep`（字面/子串检索，中文安全）、`session_read`（按层/轮次阅读）。
  * 默认作用域是调用方所在工作区，跨区必须显式 `scope: "all"`。
  *
  * 本包只依赖 node: 内置模块：宿主插件经 link 装进 profile 后，裸导入
@@ -16,6 +17,7 @@ import { TOOLS } from "./tools.js";
 import { PROMPT_TEXT } from "./prompt.js";
 import { executeProjects } from "./projects.js";
 import { executeFind } from "./find.js";
+import { executeGrep } from "./grep.js";
 import { executeRead } from "./read.js";
 
 export const name = "session-lens";
@@ -50,6 +52,7 @@ export function apply(ctx, rawConfig) {
   const handlers = {
     session_projects: (args, exec) => executeProjects(ctx, config, args, exec),
     session_find: (args, exec) => executeFind(ctx, config, args, exec),
+    session_grep: (args, exec) => executeGrep(ctx, config, args, exec),
     session_read: (args, exec) => executeRead(ctx, config, args, exec),
   };
 
@@ -59,7 +62,7 @@ export function apply(ctx, rawConfig) {
       description: spec.description,
       parameters: spec.parameters,
       output: TEXT_OUTPUT,
-      timeoutMs: spec.name === "session_find" ? config.searchTimeoutMs : undefined,
+      timeoutMs: spec.name === "session_find" || spec.name === "session_grep" ? config.searchTimeoutMs : undefined,
       // 注册表按 `(args) => boolean` 调用它，传字面量 true 会在执行期炸。
       isConcurrencySafe: () => spec.isConcurrencySafe === true,
       execute: handlers[spec.name],

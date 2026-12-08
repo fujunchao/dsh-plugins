@@ -114,6 +114,8 @@ export async function executeFind(ctx, config, args, exec) {
 
   if (kept.length === 0) {
     const hints = [
+      // FTS 的分词器对中文近乎失灵，零命中时最该先说的话是这个。
+      `用 session_grep 再搜一次同一个词：它走字面子串匹配，中文两字词也能命中（本工具走 FTS5 分词，实测“客户”召回 0.02%）`,
       scope === "workspace" ? '跨项目再试一次：加 scope: "all"' : "",
       includeSubagents ? "" : "子代理里可能才有答案：加 include_subagents: true",
       "换个更短的词（字面匹配，不是语义搜索）",

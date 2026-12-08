@@ -126,6 +126,44 @@ export function createFixtureStore(sessions, options = {}) {
       }));
     },
 
+    /**
+     * 对齐真实契约：`text` 子句编译成 `new RegExp(pattern, "iu")` 做子串匹配，
+     * 多词之间是「空白灵活」。这里用同一条规则，所以中文用例能真正验证字面匹配。
+     */
+    async filterEvents(sessionId, filters = []) {
+      const session = requireSession(sessionId);
+      const predicates = filters.map((filter) => {
+        switch (filter.kind) {
+          case "text": {
+            const pattern = filter.text
+              .trim()
+              .split(/\s+/u)
+              .map((part) => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"))
+              .join("\\s+");
+            const regex = new RegExp(pattern, "iu");
+            return (document) => regex.test(document.text);
+          }
+          case "type":
+            return (document) => filter.values.includes(document.type);
+          case "surface":
+            return (document) => filter.values.includes(document.surface);
+          default:
+            return () => true;
+        }
+      });
+      return session.events
+        .filter((event) => SURFACE_TYPES.has(event.type))
+        .map((event) => ({
+          sessionId,
+          seq: event.seq,
+          type: event.type,
+          time: event.time,
+          surface: "current",
+          text: eventTextOf(event),
+        }))
+        .filter((document) => predicates.every((predicate) => predicate(document)));
+    },
+
     async readSurface(sessionId) {
       const session = requireSession(sessionId);
       const events = session.events
