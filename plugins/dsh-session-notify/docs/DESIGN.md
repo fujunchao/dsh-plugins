@@ -114,8 +114,9 @@
 dsh-session-notify/
 ├─ package.json          # dsh.bundle.patch + dsh.client(platform:web, inject)
 ├─ cordis.patch.yml      # insert 一行：id: session-notify
-├─ index.js              # 宿主半：注册 /dsh-session-notify/raise，spawn explorer.exe
-├─ client.js             # 浏览器半：观察状态、弹通知、处理点击、设置卡片
+├─ lib/index.js          # 宿主半：注册 /dsh-session-notify/raise，spawn explorer.exe
+├─ lib/client.js         # 浏览器半：观察状态、弹通知、处理点击、设置卡片
+├─ test/packaging.test.mjs  # 打包契约：patch 行 ↔ Config、locale、图标、tag 长度
 ├─ locale/
 │  ├─ zh.json            # meta.title / meta.description + 设置文案
 │  └─ en.json
@@ -132,7 +133,7 @@ dsh-session-notify/
 - **不往 `document.body` 追加常驻 DOM**：设置卡片走 slot；只有通知逻辑不需要 DOM。
 - **宿主半依赖 `node:child_process` + `ctx.webServer.register`**，无第三方依赖，因此插件目录**不需要 `pnpm install`**（避开「link 插件缺 node_modules 静默不加载」的老坑）。
 
-## 11. 验收清单（逐条截图）
+## 11. 验收清单
 
 1. 本会话跑一轮 → 最小化 DSH → 看到通知
 2. 点通知 → 窗口还原置前 + 切到本会话
