@@ -1,0 +1,39 @@
+# Changelog
+
+本文件记录 dsh-session-notify 的版本变更。
+
+## 0.1.0 · 2026-12-09
+
+首个版本。
+
+### 新增
+
+- **Windows 11 原生通知**：会话跑完、代理提问、等待审批、轮次出错四种情况下弹出真 toast，应用名显示为「DeepSeek Harness」。
+- **点击直达会话**：点通知先 `uiWorkspace.openSession()` 切到对应会话，再请宿主半把窗口从最小化还原并置前，然后关掉通知。
+- **智能抑制**：
+  - 用户正看着的那个会话、窗口也在前台时不打扰；
+  - 用户自己按的停止（`aborted`）不打扰；
+  - 子代理会话不单独通知；
+  - 同一会话 10 秒内不重复打扰。
+- **频率限制**：60 秒内最多 3 条，超出的合并成「另有 N 个会话在等你」，窗口结束后补发。
+- **隐私模式**：只显示「会话需要你」，标题与正文都不含会话内容。
+- **设置卡片**：`设置 → 插件 → 会话通知`，7 个开关全部 volatile（改完即时生效，不需重启），底部带「发一条测试通知」当场验证通路。
+- **正文净化**：markdown 压成单行纯文本，代码块折叠为 `[代码]`，图片折叠为 `[图片]`，链接只留文字，100 字截断（错误 80 字）。
+- **中文优先的双语词条**：中英文文案内置，跟随 DSH 当前语言。
+
+### 技术要点
+
+- 通知走 Chromium 的 Web Notification 通道，**不需要** AUMID / Start Menu 快捷方式 / `ToastActivatorCLSID` 注册。
+- 窗口激活走 `explorer.exe dsh://open`（ShellExecute），绕开「直接 spawn exe 会继承 `ELECTRON_RUN_AS_NODE` 导致立刻退出」的问题。
+- **toast tag 压到 10 字符**（会话 id 的 FNV-1a base36 哈希）：Windows 的 tag 有长度上限，56 字符起 Chromium 会静默丢弃整条通知（不抛错、不触发 `onshow`）。
+- **`requireInteraction: true`**：不带它时 Windows 把 toast 当纯横幅，点击既不解散也不回调；带上它点击才生效。
+- 宿主半订阅 `session/event` 缓存 `turn/end.reason` 与最后一条助手消息 —— 浏览器半只看得到 `running` 翻转，分不出「说完话」和「崩了」，而为没打开的会话 retain 历史代价太大。
+- 零第三方运行时依赖（宿主半只用 `node:child_process` + `ctx.webServer`，浏览器半不 require 任何 `@deepseek-ai/*` 客户端包）。
+
+### 已知边界
+
+- 进程退出后无法通知（通知由渲染进程发出）。
+- 不支持浏览器版 DSH（拿不到窗口控制权）。
+- 通知上没有操作按钮，v1 只做「点进来」一个动作。
+- 通知会留在屏幕上直到被点掉（`requireInteraction` 的代价，也是点击生效的前提）。
+- 不检测 Windows 勿扰模式。

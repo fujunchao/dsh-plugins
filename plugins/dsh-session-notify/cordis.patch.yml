@@ -1,0 +1,25 @@
+# dsh-session-notify bundle patch
+#
+# 往 profile 里插一行。宿主半只做一件事：暴露一个本地回环路由，让浏览器半
+# 能在「用户点了通知」时把 DSH 窗口拉到前台（渲染进程没有窗口控制权）。
+# 通知本身与跳转全部在浏览器半完成。
+#
+# 行配置即 Config schema 的默认值：
+#   enabled            true   总开关
+#   onComplete         true   一轮跑完（轮到你了）时通知
+#   onQuestion         true   代理提问 / 待审批时通知
+#   onError            true   轮次报错时通知
+#   privacyMode        false  只显示「会话需要你」，不含任何会话内容
+#   rateLimit          true   60 秒内最多 3 条，超出合并为一条汇总
+#   includeProjectName true   标题带上项目（工作区）名
+- insert:
+    - id: session-notify
+      name: 'dsh-session-notify'
+      config:
+        enabled: true
+        onComplete: true
+        onQuestion: true
+        onError: true
+        privacyMode: false
+        rateLimit: true
+        includeProjectName: true

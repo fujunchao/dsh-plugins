@@ -1,6 +1,6 @@
 # 打包约定（发布到市场前每个插件都要满足）
 
-本仓库同时是 12 个插件的源码仓库和市场索引的生成源。`node scripts/check-packages.mjs` 把下面
+本仓库同时是 13 个插件的源码仓库和市场索引的生成源。`node scripts/check-packages.mjs` 把下面
 的规则逐条检查；CI 在部署索引前会先跑它，任何一条不满足就不发布。
 
 ## 1. `package.json`
@@ -128,7 +128,7 @@ npm run check:drift                # 门禁：代码/版本/manifest 字段不�
 
 ### 6.1 工作副本没有版本管理，独立仓库已归档
 
-- 本机 12 个工作副本是**纯目录**（`market.sources.local.json` 只登记绝对路径）。`dsh-quote-ref` 曾是唯一带 `.git` 的一个，2026-11-20 已删除，历史转存为 `~/.dsh/backups/dsh-quote-ref-history-20261120.bundle`。
+- 本机 13 个工作副本是**纯目录**（`market.sources.local.json` 只登记绝对路径）。`dsh-quote-ref` 曾是唯一带 `.git` 的一个，2026-11-20 已删除，历史转存为 `~/.dsh/backups/dsh-quote-ref-history-20261120.bundle`。
 - 六个独立仓库（`dsh-quote-ref`、`dsh-image-gen`、`dsh-research-team`、`dsh-session-vault`、`dsh-thinking-scroll`、`dsh-web-search-multi`）全部已归档：只读，`git push` 返回 403。它们只作历史存档；**发布只经本仓库**，不要在工作副本里 `git init` 或另开远端。
 - 发布内容永远以 `plugins/<name>` 为准：工作副本改了但没 `sync:snapshot`、没 push，就等于没发布。
 

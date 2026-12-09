@@ -27,6 +27,7 @@
 | `dsh-model-tuning` | 供应商与模型增删、每模型思考等级（含 Gemini xhigh 补丁托管）、新会话默认模型与档位 | 模型与供应商 |
 | `dsh-quote-ref` | 选中对话片段 → 输入框里的引用胶囊，发送时展开全文 | 界面 |
 | `dsh-resume` | 会话中断后把发送键变成「▶ 继续」，带着中断现场继续未完成的工作 | 界面 |
+| `dsh-session-notify` | 会话跑完 / 代理提问 / 轮次出错时弹 Windows 11 原生通知，点通知回到对应会话 | 界面 |
 | `dsh-thinking-scroll` | 给展开的推理块加可滚动窗口，并跟随流式输出 | 界面 |
 | `dsh-workspace-recent` | 侧边栏项目按最近工作时间自动排序 | 界面 |
 | `dsh-session-lens` | 跨项目只读会话浏览：列项目、跨区检索、按轮次阅读 | 工具与数据 |
@@ -72,7 +73,7 @@ npm run verify:install -- dsh-resume   # 真实 pnpm 安装一次索引里的 gi
 
 每个插件有两份副本：`link:` 装进 profile 的**工作副本**（代码与版本的家），和入库的**发布快照** `plugins/<name>`（README/locale/图标/打包字段的家）。约定与所有权见 [PACKAGING.md](PACKAGING.md) 第 6 节。
 
-**唯一的发布口就是这个仓库。** `dsh-quote-ref`、`dsh-image-gen`、`dsh-research-team`、`dsh-session-vault`、`dsh-thinking-scroll`、`dsh-web-search-multi` 的独立仓库已归档：只读，`git push` 返回 403，它们只作历史存档，不再接收提交。本机 12 个工作副本是**纯目录**（没有 `.git`）；在它们里面 `git init` / `git push` 只会造出第二条血缘，发布内容永远以 `plugins/<name>` 为准。
+**唯一的发布口就是这个仓库。** `dsh-quote-ref`、`dsh-image-gen`、`dsh-research-team`、`dsh-session-vault`、`dsh-thinking-scroll`、`dsh-web-search-multi` 的独立仓库已归档：只读，`git push` 返回 403，它们只作历史存档，不再接收提交。本机 13 个工作副本是**纯目录**（没有 `.git`）；在它们里面 `git init` / `git push` 只会造出第二条血缘，发布内容永远以 `plugins/<name>` 为准。
 
 1. 在**工作副本**里改代码，并按需抬 `version`。
 2. `npm run sync:snapshot` 把代码与版本写进快照（脱敏由 `market.sources.local.json` 里的表负责）。

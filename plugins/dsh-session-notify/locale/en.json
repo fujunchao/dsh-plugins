@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session notifications",
+    "description": "A Windows 11 system notification when a session finishes, asks you a question, or fails. Click it to jump back to that session."
+  }
+}
