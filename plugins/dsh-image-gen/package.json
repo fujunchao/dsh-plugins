@@ -1,6 +1,6 @@
 {
   "name": "dsh-image-gen",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "type": "module",
   "description": "Image generation tools for DeepSeekRuntime via OpenAI-compatible Images API (gpt-image series); endpoint and model are configurable",
   "keywords": [

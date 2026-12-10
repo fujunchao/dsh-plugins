@@ -163,6 +163,19 @@ function isAborted(signal, error) {
 
 const ABORT_HINT = "图片生成已中断。如仍需要请重新调用（中断前未完成的请求不会产生文件）。";
 
+/** 把「端点吞掉了哪些参数」翻成人话，附在结果摘要里。 */
+function describeDropped(dropped, promptAugmented) {
+  const notes = [];
+  if (dropped.includes("background")) {
+    // 透明底是能拿到的，只是这条通道不收这个参数——所以我们改写提示词把它要回来。
+    notes.push(promptAugmented
+      ? "端点不接受 background 参数，已把「透明底」要求写进提示词后重新出图"
+      : "端点不接受 background 参数（本次请求的提示词已自带透明意图）");
+  }
+  if (dropped.includes("output_format")) notes.push("输出格式以端点实际返回为准（扩展名按真实字节决定）");
+  return notes.length > 0 ? notes.join("；") : "请按实际返回结果为准";
+}
+
 function toErrorText(error) {
   if (error instanceof ImageApiError) return error.message;
   return describeError(error);
@@ -227,11 +240,15 @@ const SHARED_PARAMETERS = {
     enum: ["low", "medium", "high", "auto"],
     description: "质量档位。low 最快最便宜，high 精细但慢（大图约 2 分钟）。缺省用插件配置",
   },
-  outputFormat: { type: "string", enum: ["png", "jpeg", "webp"], description: "输出格式，缺省 png（webp 体积更小）" },
+  outputFormat: {
+    type: "string",
+    enum: ["png", "jpeg", "webp"],
+    description: "输出格式，缺省 png（webp 体积更小）。端点不支持时会自动省略该参数，实际格式以返回字节为准",
+  },
   background: {
     type: "string",
     enum: ["auto", "transparent", "opaque"],
-    description: "背景：transparent 透明底（png/webp）。缺省 auto",
+    description: "背景：transparent 透明底。缺省 auto。部分端点（如网页 Image 2.6 通道）不接受该参数，此时插件会把透明要求改写进提示词后重新出图，仍能拿到真透明 PNG",
   },
   n: { type: "number", description: "一次生成张数（1-4，按张计费）。缺省 1" },
   filename: { type: "string", description: "输出文件名前缀（缺省取提示词前 30 字符）" },
@@ -319,15 +336,22 @@ export function apply(ctx, config) {
       const result = mode === "edit" ? await editImages(request, signal) : await generateImages(request, signal);
       if (signal?.aborted) return fail(ABORT_HINT);
 
+      const dropped = Array.isArray(result.dropped) ? result.dropped : [];
       const outputDir = resolveOutputDir(ctx, exec?.agent, nonEmpty(args.outputDir) ?? options.outputDir);
       const prefix = nonEmpty(args.filename) ?? slugify(prompt);
       const paths = await saveImages(result.images, { outputDir, prefix, outputFormat: eff.outputFormat });
+
+      // 降级必须说清楚：模型（和用户）要知道端点拒了哪个参数、我们怎么补偿的，
+      // 否则会以为「我明明要透明底，怎么出不透明图」，以及「我选了 webp，文件怎么是 png」。
+      const notice = dropped.length > 0
+        ? `（端点不接受 ${dropped.join("、")}：${describeDropped(dropped, result.promptAugmented === true)}）`
+        : "";
 
       return {
         ...baseResult(eff.model, eff.size, eff.quality),
         ok: true,
         paths,
-        detail: `${paths.length} 张图片已写入 ${outputDir}（key 来源 ${source}）`,
+        detail: `${paths.length} 张图片已写入 ${outputDir}（key 来源 ${source}）${notice}`,
         revisedPrompt: result.revisedPrompt ?? "",
         usage: result.usage ? JSON.stringify(result.usage) : "",
       };

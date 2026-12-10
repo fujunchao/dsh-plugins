@@ -38,10 +38,20 @@ test("buildImageFilename embeds prefix, stamp and index", () => {
   assert.match(name, /^城市夜景-20261015-080503-2\.png$/);
 });
 
-test("extensionFor prefers configured format then magic bytes then png", () => {
-  assert.equal(extensionFor(PNG_1X1, "jpeg"), "jpg");
-  assert.equal(extensionFor(PNG_1X1, "webp"), "webp");
+test("extensionFor trusts real bytes over the configured format", () => {
+  // 真实事故：端点不接受 webp 时回退出 PNG，旧实现按配置命名成 .webp，
+  // 于是文件内容与后缀不符。字节永远比配置可信。
+  assert.equal(extensionFor(PNG_1X1, "webp"), "png");
+  assert.equal(extensionFor(PNG_1X1, "jpeg"), "png");
+  assert.equal(extensionFor(PNG_1X1, "png"), "png");
   assert.equal(extensionFor(PNG_1X1, "auto"), "png");
-  assert.equal(extensionFor(Buffer.from("????"), undefined), "png");
   assert.equal(extensionFor(PNG_1X1, undefined), "png");
+  const webp = Buffer.alloc(12);
+  webp.write("RIFF", 0, "ascii");
+  webp.write("WEBP", 8, "ascii");
+  assert.equal(extensionFor(webp, "png"), "webp");
+  // 认不出字节时才退回配置，仍认不出则 png。
+  assert.equal(extensionFor(Buffer.from("????"), "webp"), "webp");
+  assert.equal(extensionFor(Buffer.from("????"), "jpeg"), "jpg");
+  assert.equal(extensionFor(Buffer.from("????"), undefined), "png");
 });

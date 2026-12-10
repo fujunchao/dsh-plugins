@@ -216,6 +216,223 @@ test("generate_image and edit_image each send the configured model", async () =>
   assert.equal(seen[1].model, "gpt-image-2.6");
 });
 
+test("background rejected by the endpoint keeps the transparency intent via the prompt", async () => {
+  // 事故回归：chatgpt2api 的网页 Image 2.6 通道对 background 参数回
+  // 400 unsupported_parameter。但该通道**确实能出真透明图**（实测 RGBA PNG，
+  // alpha=0 占 88%），只是靠提示词而非参数。所以降级不能干丢——那样用户只传
+  // background=transparent 就会拿到一张不透明图，能力白白丢掉。
+  const workspace = mkdtempSync(path.join(tmpdir(), "dsh-image-gen-ws-"));
+  const ctx = makeCtx({
+    credentials: { resolve: async () => ({ value: "sk-gw" }) },
+    workspaceRoot: workspace,
+  });
+  apply(ctx, makeConfig());
+  const tool = ctx.registered.find((entry) => entry.name === "generate_image");
+
+  const originalFetch = globalThis.fetch;
+  const bodies = [];
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    if ("background" in body) {
+      return jsonResponse({
+        error: { message: "网页 Image 2.6 尚不支持原生参数 background", param: "background", code: "unsupported_parameter" },
+      }, 400);
+    }
+    return jsonResponse({ data: [{ b64_json: PNG_1X1.toString("base64") }] });
+  };
+  try {
+    const result = await tool.execute(
+      { prompt: "一只橘猫", background: "transparent" },
+      { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+    );
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.paths.length, 1);
+    assert.ok(existsSync(result.paths[0]));
+    // 必须说清「参数被拒，但透明要求已改写进提示词」，而不是谎称按不透明出图。
+    assert.match(result.detail, /background/);
+    assert.match(result.detail, /提示词/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // 第一次带 background 被拒 → 第二次剥掉参数且提示词补上透明意图。
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].background, "transparent");
+  assert.equal(bodies[1].background, undefined);
+  assert.match(bodies[1].prompt, /透明背景/);
+  assert.match(bodies[1].prompt, /一只橘猫/, "原提示词必须保留");
+});
+
+test("an existing transparency intent in the prompt is not duplicated", async () => {
+  // 用户自己已经写了「透明背景」就别再堆一遍，重复指令会带偏模型。
+  const workspace = mkdtempSync(path.join(tmpdir(), "dsh-image-gen-ws-"));
+  const ctx = makeCtx({
+    credentials: { resolve: async () => ({ value: "sk-gw" }) },
+    workspaceRoot: workspace,
+  });
+  apply(ctx, makeConfig());
+  const tool = ctx.registered.find((entry) => entry.name === "generate_image");
+
+  const originalFetch = globalThis.fetch;
+  const bodies = [];
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    if ("background" in body) {
+      return jsonResponse({
+        error: { message: "unsupported", param: "background", code: "unsupported_parameter" },
+      }, 400);
+    }
+    return jsonResponse({ data: [{ b64_json: PNG_1X1.toString("base64") }] });
+  };
+  try {
+    const prompt = "一只橘猫，透明背景，只保留主体";
+    const result = await tool.execute(
+      { prompt, background: "transparent" },
+      { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+    );
+    assert.equal(result.ok, true, result.error);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[1].prompt, "一只橘猫，透明背景，只保留主体", "已有透明意图时提示词不该被改动");
+});
+
+test("background=opaque rejected by the endpoint does not touch the prompt", async () => {
+  // 只有 transparent 需要改写提示词；opaque 被拒时干丢即可。
+  const workspace = mkdtempSync(path.join(tmpdir(), "dsh-image-gen-ws-"));
+  const ctx = makeCtx({
+    credentials: { resolve: async () => ({ value: "sk-gw" }) },
+    workspaceRoot: workspace,
+  });
+  apply(ctx, makeConfig());
+  const tool = ctx.registered.find((entry) => entry.name === "generate_image");
+
+  const originalFetch = globalThis.fetch;
+  const bodies = [];
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    if ("background" in body) {
+      return jsonResponse({
+        error: { message: "unsupported", param: "background", code: "unsupported_parameter" },
+      }, 400);
+    }
+    return jsonResponse({ data: [{ b64_json: PNG_1X1.toString("base64") }] });
+  };
+  try {
+    const result = await tool.execute(
+      { prompt: "一只橘猫", background: "opaque" },
+      { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+    );
+    assert.equal(result.ok, true, result.error);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(bodies[1].prompt, "一只橘猫");
+});
+
+test("output_format rejected by the endpoint falls back and names the file by real bytes", async () => {
+  // 同一个洞的第二面：设置卡选了 webp，端点拒 → 自动省略并出 PNG，
+  // 文件必须叫 .png（内容是什么就叫什么），绝不能是 .webp。
+  const workspace = mkdtempSync(path.join(tmpdir(), "dsh-image-gen-ws-"));
+  const ctx = makeCtx({
+    credentials: { resolve: async () => ({ value: "sk-gw" }) },
+    workspaceRoot: workspace,
+  });
+  apply(ctx, makeConfig({ outputFormat: "webp" }));
+  const tool = ctx.registered.find((entry) => entry.name === "generate_image");
+
+  const originalFetch = globalThis.fetch;
+  const bodies = [];
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    if ("output_format" in body) {
+      return jsonResponse({
+        error: { message: "网页 Image 2.6 只输出 PNG", param: "output_format", code: "unsupported_parameter" },
+      }, 400);
+    }
+    return jsonResponse({ data: [{ b64_json: PNG_1X1.toString("base64") }] });
+  };
+  try {
+    const result = await tool.execute(
+      { prompt: "a cat" },
+      { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+    );
+    assert.equal(result.ok, true, result.error);
+    assert.equal(path.extname(result.paths[0]), ".png", "文件后缀必须跟随真实字节");
+    assert.match(result.detail, /output_format/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(bodies.length, 2);
+});
+
+test("each droppable parameter is dropped at most once, so a hard failure still fails", async () => {
+  // 防乒乓：端点对剥掉参数后的请求仍报错时，必须放弃而不是无限重试。
+  const workspace = mkdtempSync(path.join(tmpdir(), "dsh-image-gen-ws-"));
+  const ctx = makeCtx({
+    credentials: { resolve: async () => ({ value: "sk-gw" }) },
+    workspaceRoot: workspace,
+  });
+  apply(ctx, makeConfig());
+  const tool = ctx.registered.find((entry) => entry.name === "generate_image");
+
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return jsonResponse({
+      error: { message: "still unsupported", param: "background", code: "unsupported_parameter" },
+    }, 400);
+  };
+  try {
+    const result = await tool.execute(
+      { prompt: "a cat", background: "transparent" },
+      { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+    );
+    assert.equal(result.ok, false);
+    assert.match(result.error, /still unsupported/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  // 原始 1 次 + 剥掉 background 后重试 1 次 = 2 次，到此为止。
+  assert.equal(calls, 2);
+});
+
+test("a 5xx error is never retried with dropped params", async () => {
+  // 5xx 可能已经在上游出过图，重试会重复扣费——绝不当成「参数不支持」处理。
+  const workspace = mkdtempSync(path.join(tmpdir(), "dsh-image-gen-ws-"));
+  const ctx = makeCtx({
+    credentials: { resolve: async () => ({ value: "sk-gw" }) },
+    workspaceRoot: workspace,
+  });
+  apply(ctx, makeConfig());
+  const tool = ctx.registered.find((entry) => entry.name === "generate_image");
+
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return jsonResponse({
+      error: { message: "upstream exploded", param: "background", code: "unsupported_parameter" },
+    }, 500);
+  };
+  try {
+    const result = await tool.execute(
+      { prompt: "a cat", background: "transparent" },
+      { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+    );
+    assert.equal(result.ok, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(calls, 1, "5xx 必须一次就停");
+});
+
 test("pre-aborted signal short-circuits with an interrupted error", async () => {
   const ctx = makeCtx({
     credentials: { resolve: async () => ({ value: "sk-gw" }) },

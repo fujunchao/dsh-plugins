@@ -35,12 +35,18 @@ export function buildImageFilename(prefix, index, ext, now = new Date()) {
   return `${slugify(prefix)}-${stamp}-${index}.${ext}`;
 }
 
-/** 输出扩展名：优先配置的输出格式；配置 auto/未知时按字节魔数判定，仍未知回退 png。 */
+/**
+ * 输出扩展名：以真实字节为准。
+ *
+ * 顺序是「魔数 → 配置格式 → png」。反过来（配置优先）会产出名不副实的文件：
+ * 端点不支持所选格式时会回退到 PNG，真实事故是要求 webp 却存出一个装着
+ * PNG 字节的 `.webp`，后续任何按后缀解码的工具都会踩坑。字节永远比配置可信。
+ */
 export function extensionFor(buffer, outputFormat) {
+  const detected = detectImageFormat(buffer);
+  if (detected !== undefined) return detected.ext;
   const configured = String(outputFormat ?? "").trim().toLowerCase();
   if (configured === "jpeg") return "jpg";
   if (configured === "png" || configured === "webp" || configured === "gif") return configured;
-  const detected = detectImageFormat(buffer);
-  if (detected !== undefined) return detected.ext;
   return "png";
 }

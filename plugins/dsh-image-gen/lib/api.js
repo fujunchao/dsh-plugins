@@ -15,12 +15,42 @@ export class ImageApiError extends Error {
     super(message, options);
     this.name = "ImageApiError";
     this.code = code;
+    /** 端点明确指认的违规参数名（如 "background"）；不是每个错误都有。 */
+    this.param = options?.param;
+    /** 端点自己的错误码（如 "unsupported_parameter"），与上层的 code 不是一回事。 */
+    this.providerCode = options?.providerCode;
+    /** HTTP 状态码，便于调用方区分 4xx 预校验与 5xx。 */
+    this.status = options?.status;
   }
 }
 
 export const QUALITIES = ["low", "medium", "high", "auto"];
 export const OUTPUT_FORMATS = ["png", "jpeg", "webp"];
 export const BACKGROUNDS = ["auto", "transparent", "opaque"];
+
+/**
+ * 可以「剥掉重试」的原生参数。
+ *
+ * 兼容端点的能力参差：同一个 `background`，官方 Images API 认，某些自建网关
+ * 却在预校验阶段直接 400 `unsupported_parameter`（真实事故：chatgpt2api 网页
+ * Image 2.6 通道不接受 background 参数，整次生成失败）。
+ * 这种参数是「锦上添花」而非必需——丢掉它继续出图，而不是让整次调用失败。
+ * `model`/`prompt`/`n` 不在其中：缺它们请求没有意义。
+ */
+export const DROPPABLE_NATIVE_PARAMS = new Set(["background", "output_format", "quality", "size"]);
+
+/**
+ * 透明意图的提示词片段。
+ *
+ * 关键事实（实测 2026-12-10）：网页 Image 2.6 通道虽然不接受 `background` 参数，
+ * 但**确实能出真透明图**——靠提示词描述即可，产出 RGBA PNG（alpha=0 占 88%）。
+ * 所以参数被拒时，正确做法不是干丢，而是把「透明底」这个意图翻进提示词，
+ * 否则用户只传 background=transparent 就会拿到一张不透明图，能力白白丢掉。
+ */
+const TRANSPARENT_PROMPT_SUFFIX = "，透明背景（真正的 alpha 透明通道），只保留主体，不要任何背景";
+
+/** 提示词里是否已经表达了透明意图（用户自己写了就别重复堆，免得模型被重复指令带偏）。 */
+const TRANSPARENT_INTENT_RE = /透明背景|透明底|透明通道|transparent\s*background|alpha\s*channel/i;
 
 const MAX_EDGE = 3840;
 const MIN_EDGE = 64;
@@ -70,6 +100,8 @@ function endpointOf(baseURL, pathname) {
 async function readResponse(response, label) {
   if (!response.ok) {
     let message = `${label} API error (HTTP ${response.status})`;
+    let param;
+    let providerCode;
     try {
       const parsed = await response.json();
       const detail =
@@ -77,8 +109,15 @@ async function readResponse(response, label) {
           ? parsed.detail
           : parsed.detail?.error ?? parsed.error?.message ?? parsed.message;
       if (detail) message = typeof detail === "string" ? detail : JSON.stringify(detail);
+      // OpenAI 兼容端点的结构化错误：{ error: { message, param, code } }。
+      // param/code 是「哪个参数不能用」的唯一可靠信号，必须留下，供降级重试判断。
+      const errorNode = parsed.error ?? parsed.detail?.error ?? parsed.detail;
+      if (errorNode !== null && typeof errorNode === "object") {
+        if (typeof errorNode.param === "string") param = errorNode.param;
+        if (typeof errorNode.code === "string") providerCode = errorNode.code;
+      }
     } catch {}
-    throw new ImageApiError(message, "PROVIDER_ERROR");
+    throw new ImageApiError(message, "PROVIDER_ERROR", { param, providerCode, status: response.status });
   }
   try {
     return await response.json();
@@ -188,8 +227,14 @@ async function decodeItems(items, { baseURL, apiKey, timeoutSeconds, signal, lab
   return buffers;
 }
 
-/** 组装请求体：auto 档位不发送（兼容不支持这些字段的端点/模型），png 为默认格式也不发送。 */
-function buildBody(options) {
+/** buildBody 的默认「不跳过任何参数」。 */
+const EMPTY_DROPPED = new Set();
+
+/**
+ * 组装请求体：auto 档位不发送（兼容不支持这些字段的端点/模型），png 为默认格式也不发送。
+ * `dropped` 里的参数一律不发送——它们是端点明确拒绝、已经过一次降级重试的参数。
+ */
+function buildBody(options, dropped) {
   // model 必须显式且非空：JSON 请求里 undefined 会被 JSON.stringify 静默丢掉，
   // multipart 里 FormData 却会把它变成字符串 "undefined" 发给端点（真实事故：
   // edit_image 报 "unsupported image model"，而 generate_image 只是碰巧能跑）。
@@ -197,46 +242,109 @@ function buildBody(options) {
   if (model.length === 0) {
     throw new ImageApiError("未配置图片模型（model）：请在插件设置里填写端点支持的图片模型名。", "INVALID_INPUT");
   }
+  const skip = dropped ?? EMPTY_DROPPED;
   const body = { model, prompt: options.prompt, n: options.n };
   const size = validateSize(options.size);
-  if (size !== "auto") body.size = size;
-  if (options.quality !== undefined && options.quality !== "auto") body.quality = options.quality;
-  if (options.background !== undefined && options.background !== "auto") body.background = options.background;
-  if (options.outputFormat !== undefined && options.outputFormat !== "png") {
+  if (size !== "auto" && !skip.has("size")) body.size = size;
+  if (options.quality !== undefined && options.quality !== "auto" && !skip.has("quality")) {
+    body.quality = options.quality;
+  }
+  if (options.background !== undefined && options.background !== "auto" && !skip.has("background")) {
+    body.background = options.background;
+  }
+  if (options.outputFormat !== undefined && options.outputFormat !== "png" && !skip.has("output_format")) {
     body.output_format = options.outputFormat;
   }
   return body;
 }
 
 /**
- * 文生图：POST {baseURL}/images/generations。
- * 返回 { images: Buffer[], usage?, revisedPrompt? }。
+ * 该错误是否值得「剥掉这个参数再试一次」。
+ *
+ * 只认端点亲口指认的参数（`param`）+ 明确的 unsupported_parameter 语义，
+ * 并且只在 4xx 预校验阶段——那种错误发生在真正出图之前，重试不花钱、不会重复计费。
+ * 5xx / 超时绝不重试：那些请求可能已经在上游生成过，重试会变成重复扣费。
  */
+function droppableParamOf(error) {
+  if (!(error instanceof ImageApiError)) return undefined;
+  if (error.code !== "PROVIDER_ERROR") return undefined;
+  if (error.status !== undefined && (error.status < 400 || error.status >= 500)) return undefined;
+  const param = error.param;
+  if (typeof param !== "string" || !DROPPABLE_NATIVE_PARAMS.has(param)) return undefined;
+  // 端点没给 code 时也接受：只要它明确点名了参数，说明是参数级拒绝而非请求本身坏掉。
+  return param;
+}
+
+/** 一次调用的降级状态：哪些参数不再发送、提示词被改成了什么。 */
+function createDegradeState(options) {
+  return { dropped: new Set(), prompt: options.prompt, promptAugmented: false };
+}
+
+/**
+ * 处理「端点拒绝某个参数」：把它标记为不再发送，并在必要时把它的语义翻进提示词。
+ * 返回 true 表示值得用新的请求体重试一次。
+ */
+function applyDegradation(state, options, param) {
+  if (state.dropped.has(param)) return false; // 已经剥过，别打乒乓
+  if (state.dropped.size >= DROPPABLE_NATIVE_PARAMS.size) return false;
+  state.dropped.add(param);
+  // background=transparent 背后是「真能出透明图」的能力，只是这条通道不接受该参数。
+  // 干丢会让用户拿到一张不透明图，能力白白丢掉——所以要改写提示词把它要回来。
+  if (param === "background" && String(options.background ?? "").trim().toLowerCase() === "transparent") {
+    if (!TRANSPARENT_INTENT_RE.test(state.prompt)) {
+      state.prompt = `${state.prompt}${TRANSPARENT_PROMPT_SUFFIX}`;
+    }
+    state.promptAugmented = true;
+  }
+  return true;
+}
+
+/** 把降级状态整理成可回传给调用方的事实。 */
+function degradedResultOf(state) {
+  return {
+    dropped: [...state.dropped],
+    promptAugmented: state.promptAugmented,
+    effectivePrompt: state.prompt,
+  };
+}
+
+/** 文生图：POST {baseURL}/images/generations。返回 { images, usage?, revisedPrompt?, dropped, promptAugmented }。 */
 export async function generateImages(options, signal) {
   const label = "Images";
-  const body = buildBody(options);
+  const state = createDegradeState(options);
   const signals = requestSignals(options.timeoutSeconds, signal);
   let data;
-  try {
-    const response = await fetchWithRetry(
-      endpointOf(options.baseURL, "/images/generations"),
-      {
-        method: "POST",
-        headers: { Authorization: `Bearer ${options.apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      },
-      signals.fetchSignal,
-    );
-    data = await readResponse(response, label);
-  } catch (error) {
-    throw wrapNetworkError(error, label, signal, signals);
+  for (;;) {
+    const body = buildBody({ ...options, prompt: state.prompt }, state.dropped);
+    try {
+      const response = await fetchWithRetry(
+        endpointOf(options.baseURL, "/images/generations"),
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${options.apiKey}`, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+        signals.fetchSignal,
+      );
+      data = await readResponse(response, label);
+      break;
+    } catch (error) {
+      const param = droppableParamOf(error);
+      if (param !== undefined && applyDegradation(state, options, param)) continue;
+      throw wrapNetworkError(error, label, signal, signals);
+    }
   }
   const items = parseImagesResponse(data, label);
   const images = await decodeItems(items, { ...options, label });
   const revisedPrompt = items.length === 1 && typeof data.data[0]?.revised_prompt === "string"
     ? data.data[0].revised_prompt
     : undefined;
-  return { images, ...(data.usage ? { usage: data.usage } : {}), ...(revisedPrompt ? { revisedPrompt } : {}) };
+  return {
+    images,
+    ...(data.usage ? { usage: data.usage } : {}),
+    ...(revisedPrompt ? { revisedPrompt } : {}),
+    ...degradedResultOf(state),
+  };
 }
 
 /**
@@ -265,40 +373,45 @@ export async function editImages(options, signal) {
     files.push({ name: path.basename(imagePath), buffer, mime: kind.mime });
   }
 
-  // buildBody 先跑：model 为空时在这里就报 INVALID_INPUT，而不是把字符串
-  // "undefined" 当成模型名发出去（multipart 的 FormData.append 会把 undefined 字面量化）。
-  const body = buildBody(options);
-  const form = new FormData();
-  form.append("model", body.model);
-  form.append("prompt", body.prompt);
-  form.append("n", String(body.n));
-  if (body.size !== undefined) form.append("size", body.size);
-  if (body.quality !== undefined) form.append("quality", body.quality);
-  if (body.background !== undefined) form.append("background", body.background);
-  if (body.output_format !== undefined) form.append("output_format", body.output_format);
-  const field = files.length > 1 ? "image[]" : "image";
-  for (const file of files) {
-    form.append(field, new Blob([file.buffer], { type: file.mime }), file.name);
-  }
-
   const signals = requestSignals(options.timeoutSeconds, signal);
+  const state = createDegradeState(options);
   let data;
-  try {
-    // 注意不要手动设置 Content-Type：fetch 会带上 multipart 边界。
-    const response = await fetchWithRetry(
-      endpointOf(options.baseURL, "/images/edits"),
-      {
-        method: "POST",
-        headers: { Authorization: `Bearer ${options.apiKey}` },
-        body: form,
-      },
-      signals.fetchSignal,
-    );
-    data = await readResponse(response, label);
-  } catch (error) {
-    throw wrapNetworkError(error, label, signal, signals);
+  for (;;) {
+    // buildBody 先跑：model 为空时在这里就报 INVALID_INPUT，而不是把字符串
+    // "undefined" 当成模型名发出去（multipart 的 FormData.append 会把 undefined 字面量化）。
+    const body = buildBody({ ...options, prompt: state.prompt }, state.dropped);
+    const form = new FormData();
+    form.append("model", body.model);
+    form.append("prompt", body.prompt);
+    form.append("n", String(body.n));
+    if (body.size !== undefined) form.append("size", body.size);
+    if (body.quality !== undefined) form.append("quality", body.quality);
+    if (body.background !== undefined) form.append("background", body.background);
+    if (body.output_format !== undefined) form.append("output_format", body.output_format);
+    const field = files.length > 1 ? "image[]" : "image";
+    for (const file of files) {
+      form.append(field, new Blob([file.buffer], { type: file.mime }), file.name);
+    }
+    try {
+      // 注意不要手动设置 Content-Type：fetch 会带上 multipart 边界。
+      const response = await fetchWithRetry(
+        endpointOf(options.baseURL, "/images/edits"),
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${options.apiKey}` },
+          body: form,
+        },
+        signals.fetchSignal,
+      );
+      data = await readResponse(response, label);
+      break;
+    } catch (error) {
+      const param = droppableParamOf(error);
+      if (param !== undefined && applyDegradation(state, options, param)) continue;
+      throw wrapNetworkError(error, label, signal, signals);
+    }
   }
   const items = parseImagesResponse(data, label);
   const images = await decodeItems(items, { ...options, label });
-  return { images, ...(data.usage ? { usage: data.usage } : {}) };
+  return { images, ...(data.usage ? { usage: data.usage } : {}), ...degradedResultOf(state) };
 }

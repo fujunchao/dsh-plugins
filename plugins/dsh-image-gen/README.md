@@ -5,6 +5,19 @@ DeepSeekRuntime (DSH) 图片生成插件：通过 **OpenAI Images 兼容端点**
 - `generate_image` — 文生图。支持尺寸/质量/格式/张数/透明底，图片写入工作区并返回绝对路径。
 - `edit_image` — 图生图/改图（multipart，1-16 张输入，PNG/JPEG/WebP/GIF）。
 
+## 端点能力差异与自动降级
+
+`size` / `quality` / `output_format` / `background` 都是 **OpenAI Images 兼容层**的参数，但兼容端点未必都接受。常见情况：某些自建网关的通道不认 `background` 原生字段，对 `output_format=webp` 直接返回 4xx。
+
+插件对此的处理是**尽力而为，绝不因为一个可选参数让整次生成失败**：
+
+1. 请求被端点以“参数不支持”拒绝（4xx + 明确指名的 `param`，如 `background`）时，剥掉该参数重试一次；
+2. **`background=transparent` 被拒时不干丢**：这类通道其实能出真透明图，只是要靠提示词表达，所以插件把透明要求改写进提示词后再发（实测能拿到 alpha=0 占 60% 以上的 RGBA PNG）；
+3. 每个参数最多剥一次，避免和端点来回打乒乓；
+4. **5xx / 超时绝不这样重试** —— 那些请求可能已经在上游生成过，重试会重复计费；
+5. 结果 `detail` 里写明降级了哪个参数、怎么补偿的，不假装参数生效了；
+6. 文件扩展名**以真实字节为准**（读 PNG/JPEG/WebP/GIF 魔数），不按配置硬套——否则会出现后缀与内容不符的文件。
+
 ## 安装
 
 DSH 插件页 → **发现** → **添加索引源** → 粘贴索引地址 `https://fujunchao.github.io/dsh-plugins/index.json`，
