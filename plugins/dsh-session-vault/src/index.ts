@@ -36,6 +36,7 @@ import {
   selectExpiredTombstones,
   selectOrphanedIds,
   sessionDirectoryFromArtifact,
+  shouldDeferSessionDetach,
   upsertPurgedTombstone,
 } from './core.js'
 
@@ -74,13 +75,6 @@ const vaultDomainSpec = defineDomain({
   tables: {},
 })
 
-interface WorkspaceState {
-  initialized: boolean
-  workspaceIds: string[]
-  archivedSessionIds: string[]
-  pendingMutation?: unknown
-}
-
 interface ProjectionCacheRecord {
   identity?: { createdAt?: number; cwd?: string }
   rows?: {
@@ -97,16 +91,12 @@ interface ProjectionCacheDomain {
   }
 }
 
-interface InternalWorkspaceRegistry {
-  requireState(): WorkspaceState
-  setState(state: WorkspaceState): Promise<void>
-}
-
 /** SessionStore 中单个存活会话的内部条目（dsh-session 的 SessionStore.enter 所安装）。 */
 interface LiveSessionStoreEntry {
   id: string
   appending?: boolean
   announcing?: boolean
+  announcement?: 'pending' | 'dispatching' | 'complete' | 'failed'
   detachRequested?: boolean
   detach?(): void
 }
@@ -135,17 +125,6 @@ function trashPathFor(sessionId: string): string {
 
 function purgingPathFor(sessionId: string): string {
   return join(purgingRoot(), sessionId)
-}
-
-function workspaceInternals(ctx: Context): InternalWorkspaceRegistry {
-  const registry = ctx.workspaceRegistry as unknown as Partial<InternalWorkspaceRegistry>
-  if (typeof registry.requireState !== 'function' || typeof registry.setState !== 'function') {
-    throw Object.assign(new Error('当前 DSH 版本未暴露取消归档所需的状态原语'), {
-      code: 'unarchive-unsupported',
-      status: 501,
-    })
-  }
-  return registry as InternalWorkspaceRegistry
 }
 
 function liveSessionStore(ctx: Context): LiveSessionStore | undefined {
@@ -195,7 +174,7 @@ function evictLiveSession(ctx: Context, sessionId: string): boolean {
   if (typeof entry.detach !== 'function') {
     throw Object.assign(new Error('当前会话缺少释放方法'), { code: 'session-release-unsupported', status: 501 })
   }
-  if (entry.appending === true || entry.announcing === true) entry.detachRequested = true
+  if (shouldDeferSessionDetach(entry)) entry.detachRequested = true
   else entry.detach()
   if (store.get(sessionId) !== undefined) {
     throw Object.assign(new Error('会话尚未完成释放，保留隐藏状态等待重试'), { code: 'session-release-pending', status: 409 })
@@ -466,13 +445,7 @@ async function setArchived(ctx: Context, sessionId: string, archived: boolean): 
     await ctx.workspaceRegistry.archiveSession(sessionId as SessionId)
     return
   }
-  const registry = workspaceInternals(ctx)
-  const state = registry.requireState()
-  if (!state.archivedSessionIds.includes(sessionId)) return
-  await registry.setState({
-    ...state,
-    archivedSessionIds: state.archivedSessionIds.filter((id) => id !== sessionId),
-  })
+  await ctx.workspaceRegistry.unarchiveSession(sessionId as SessionId)
 }
 
 /**
@@ -632,15 +605,11 @@ async function reconcileOrphanedState(
   ])
   let removed = 0
 
-  const registry = workspaceInternals(ctx)
-  const state = registry.requireState()
-  const orphaned = selectOrphanedIds(state.archivedSessionIds, known)
+  const orphaned = selectOrphanedIds(ctx.workspaceRegistry.archivedSessionIds.map(String), known)
   if (orphaned.length > 0) {
-    const orphanedSet = new Set(orphaned)
-    await registry.setState({
-      ...state,
-      archivedSessionIds: state.archivedSessionIds.filter((id) => !orphanedSet.has(id)),
-    })
+    for (const id of orphaned) {
+      await ctx.workspaceRegistry.unarchiveSession(id as SessionId)
+    }
     removed += orphaned.length
     ctx.logger.info(`[dsh-session-vault] 已清理 ${orphaned.length} 个指向已删除会话的归档标记`)
   }

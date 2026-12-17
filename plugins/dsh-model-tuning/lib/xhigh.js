@@ -275,6 +275,9 @@ function locateMapAnchor(source) {
   if (existing !== null) {
     const value = existing[3].trim()
     if (value === '"XHIGH"' || value === "'XHIGH'") return { hasXhigh: true }
+    // 0.3.0-rc.2 / pi-ai 1.9.0 起宿主原生支持 xhigh：等级表引用 SDK 枚举
+    // （@google/genai 已有 ThinkingLevel.XHIGH）。这算已支持，且不需要再写 asar。
+    if (/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\.XHIGH$/.test(value)) return { hasXhigh: true, native: true }
     const valueStart = map.bodyStart + existing.index + existing[1].length + existing[2].length
     return { hasXhigh: false, edit: { start: valueStart, end: valueStart + existing[3].length, text: '"XHIGH"' } }
   }
@@ -351,11 +354,12 @@ const LOCATORS = [
  * 只读检测源码状态。
  *
  * @param {string} source google-shared.js 文本
- * @returns {{ state: 'patched'|'missing'|'unsupported', detail: string, edits: {key: string, label: string, applied: boolean}[], problems: string[] }}
+ * @returns {{ state: 'patched'|'missing'|'unsupported'|'native', detail: string, edits: {key: string, label: string, applied: boolean}[], problems: string[] }}
  */
 export function inspectSource(source) {
   const problems = []
   const edits = []
+  let native = false
   for (const spec of LOCATORS) {
     const label = EDITS.find((edit) => edit.key === spec.key).label
     const anchor = spec.locate(source)
@@ -365,6 +369,7 @@ export function inspectSource(source) {
       continue
     }
     edits.push({ key: spec.key, label, applied: anchor.hasXhigh })
+    if (anchor.native === true) native = true
   }
   if (problems.length > 0) {
     return {
@@ -376,6 +381,14 @@ export function inspectSource(source) {
   }
   const absent = edits.filter((edit) => !edit.applied)
   if (absent.length === 0) {
+    if (native) {
+      return {
+        state: 'native',
+        detail: 'native: 宿主 pi-ai 已原生支持 xhigh（三处齐全，无需补丁）',
+        edits,
+        problems,
+      }
+    }
     return {
       state: 'patched',
       detail: 'patched: 三处改动齐全 — ' + edits.map((edit) => edit.label).join('；'),
@@ -392,7 +405,7 @@ export function inspectSource(source) {
 }
 
 /**
- * 计算补丁后的源码。已打过 → changed=false；结构认不出 → 抛错（且不产生任何写入）。
+ * 计算补丁后的源码。已打过 / 宿主原生支持 → changed=false；结构认不出 → 抛错（且不产生任何写入）。
  *
  * @param {string} source google-shared.js 文本
  * @returns {{ source: string, changed: boolean, applied: string[] }}
@@ -404,6 +417,8 @@ export function patchSource(source) {
     error.code = 'XHIGH_UNSUPPORTED'
     throw error
   }
+  // 宿主原生支持 xhigh（pi-ai 1.9.0+）时不需要补丁：绝不把 SDK 枚举改回裸字符串。
+  if (before.state === 'native') return { source, changed: false, applied: [] }
   let next = source
   const applied = []
   for (const spec of LOCATORS) {
@@ -528,7 +543,7 @@ function readStatusTexts(archivePath) {
  * 永不写文件。
  *
  * @param {{ installDir?: string }} [options]
- * @returns {{ state: 'patched'|'missing'|'unsupported'|'error', detail: string, archivePath: string,
+ * @returns {{ state: 'patched'|'missing'|'unsupported'|'native'|'error', detail: string, archivePath: string,
  *   appVersion: string|null, entryPath: string, backupPath: string|null, form: string,
  *   edits: {key: string, label: string, applied: boolean}[] }}
  */
@@ -635,6 +650,14 @@ export function applyPatch({ installDir, dryRun = false } = {}) {
       ok: true,
       state: 'patched',
       detail: '补丁已在位：三处改动齐全，本次未改动任何文件',
+    }
+  }
+  if (inspection.state === 'native') {
+    return {
+      ...base,
+      ok: true,
+      state: 'native',
+      detail: '宿主 pi-ai 已原生支持 xhigh，无需打补丁；本次未改动任何文件',
     }
   }
 

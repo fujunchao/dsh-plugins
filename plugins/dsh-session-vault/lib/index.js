@@ -4,11 +4,19 @@ import { z } from "zod";
 import { existsSync, readdirSync } from "node:fs";
 import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-//#region src/contract.ts
+// src/contract.ts
 const API_PREFIX = "/dsh-session-vault/api";
-//#endregion
-//#region src/core.ts
+// src/core.ts
 const SESSION_ID_RE = /^(?:session-)?[0-9a-fA-F-]{1,200}$/;
+/**
+* 该 live entry 是否正处于发布流程中，必须通过 `detachRequested` 延迟 detach。
+*
+* @param entry - SessionStore 内部 entry（只读形状）。
+* @returns 为 true 时调用方应置 `detachRequested = true`，等发布流程结束后由 Store 自行 detach。
+*/
+function shouldDeferSessionDetach(entry) {
+	return entry.appending === true || entry.announcing === true || entry.announcement === "dispatching";
+}
 function isLoopbackIpv4(value) {
 	const parts = value.split(".");
 	return parts.length === 4 && parts[0] === "127" && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
@@ -176,8 +184,7 @@ function upsertPurgedTombstone(purged, tombstone) {
 function selectExpiredTombstones(purged, resurrected, now, retainMs) {
 	return purged.filter((entry) => !resurrected.has(entry.sessionId) && now - entry.purgedAt > retainMs).map((entry) => entry.sessionId);
 }
-//#endregion
-//#region src/index.ts
+// src/index.ts
 const name = "dsh-session-vault";
 const inject = [
 	"webServer",
@@ -235,14 +242,6 @@ function trashPathFor(sessionId) {
 function purgingPathFor(sessionId) {
 	return join(purgingRoot(), sessionId);
 }
-function workspaceInternals(ctx) {
-	const registry = ctx.workspaceRegistry;
-	if (typeof registry.requireState !== "function" || typeof registry.setState !== "function") throw Object.assign(/* @__PURE__ */ new Error("当前 DSH 版本未暴露取消归档所需的状态原语"), {
-		code: "unarchive-unsupported",
-		status: 501
-	});
-	return registry;
-}
 function liveSessionStore(ctx) {
 	const store = ctx.sessions;
 	if (store === void 0 || typeof store.get !== "function" || typeof store.liveEntryFor !== "function") return;
@@ -285,7 +284,7 @@ function evictLiveSession(ctx, sessionId) {
 		code: "session-release-unsupported",
 		status: 501
 	});
-	if (entry.appending === true || entry.announcing === true) entry.detachRequested = true;
+	if (shouldDeferSessionDetach(entry)) entry.detachRequested = true;
 	else entry.detach();
 	if (store.get(sessionId) !== void 0) throw Object.assign(/* @__PURE__ */ new Error("会话尚未完成释放，保留隐藏状态等待重试"), {
 		code: "session-release-pending",
@@ -314,8 +313,6 @@ function projectionCache(ctx) {
 * 只降级为旧的守卫+墓碑兜底，绝不阻断事务。
 */
 async function flushPersistence(ctx) {
-	// DSH 0.2.2 起服务级 flush() 取代了 flushAll()：两者都是「所有打开句柄」的全量冲刷。
-	// 按可用性降级，避免新版本上整段被静默跳过（旧写法只认 flushAll）。
 	const service = ctx.sessionPersistence;
 	const flush = typeof service.flush === "function" ? () => service.flush() : typeof service.flushAll === "function" ? () => service.flushAll() : void 0;
 	if (flush === void 0) return;
@@ -512,13 +509,7 @@ async function setArchived(ctx, sessionId, archived) {
 		await ctx.workspaceRegistry.archiveSession(sessionId);
 		return;
 	}
-	const registry = workspaceInternals(ctx);
-	const state = registry.requireState();
-	if (!state.archivedSessionIds.includes(sessionId)) return;
-	await registry.setState({
-		...state,
-		archivedSessionIds: state.archivedSessionIds.filter((id) => id !== sessionId)
-	});
+	await ctx.workspaceRegistry.unarchiveSession(sessionId);
 }
 /**
 * 巡检清除墓碑：清掉迟到的写入器复活副本，并让过期墓碑退役。
@@ -644,15 +635,9 @@ async function reconcilePendingPurges(ctx, domain) {
 async function reconcileOrphanedState(ctx, existing, domain) {
 	const known = retainedSessionIds(existing, [...entriesOf(domain).map((entry) => entry.sessionId), ...ctx.sessions.list().map((session) => String(session.id))]);
 	let removed = 0;
-	const registry = workspaceInternals(ctx);
-	const state = registry.requireState();
-	const orphaned = selectOrphanedIds(state.archivedSessionIds, known);
+	const orphaned = selectOrphanedIds(ctx.workspaceRegistry.archivedSessionIds.map(String), known);
 	if (orphaned.length > 0) {
-		const orphanedSet = new Set(orphaned);
-		await registry.setState({
-			...state,
-			archivedSessionIds: state.archivedSessionIds.filter((id) => !orphanedSet.has(id))
-		});
+		for (const id of orphaned) await ctx.workspaceRegistry.unarchiveSession(id);
 		removed += orphaned.length;
 		ctx.logger.info(`[dsh-session-vault] 已清理 ${orphaned.length} 个指向已删除会话的归档标记`);
 	}
@@ -909,7 +894,6 @@ var src_default = {
 	inject,
 	apply
 };
-//#endregion
 export { apply, src_default as default, inject, name };
 
 //# sourceMappingURL=index.js.map

@@ -199,3 +199,44 @@ test('the definition only matches interrupted turn endings', () => {
   assert.equal(node.anchorSeq, 9)
   assert.equal(node.visibility, 'visible')
 })
+
+test('the chat row node keeps the 0.3.0-rc.2 ChatConversationViewNode shape', () => {
+  const definitions = []
+  const { module } = loadClient()
+  const built = fakeCtx({
+    uiConversation: { events: { register: (definition) => definitions.push(definition) } },
+  })
+  module.apply(built.ctx)
+  const definition = definitions[0]
+  const event = { type: 'turn/end', seq: 9, time: 1, data: { turn: 3, reason: { kind: 'aborted', reason: { kind: 'user' } } } }
+  const match = definition.match(event)
+  assert.deepEqual(match, { id: '3', role: 'start' })
+  const startMatch = { event, role: 'start', location: { kind: 'unresolved' } }
+  const state = definition.start({}, startMatch)
+  const node = definition.buildViewNode({
+    key: 'k', kind: 'resume-continue', id: '3', state,
+    matches: [], start: startMatch,
+  })
+
+  // ChatConversationViewNode = ConversationViewNode + anchorSeq/location/visibility/groupTree.
+  assert.deepEqual(
+    Object.keys(node).sort(),
+    ['anchorSeq', 'data', 'groupTree', 'id', 'key', 'kind', 'location', 'target', 'visibility'],
+  )
+  assert.equal(node.key, 'k')
+  assert.equal(node.kind, 'resume-continue')
+  assert.equal(node.id, '3')
+  assert.equal(node.target, 'chat')
+  assert.equal(node.anchorSeq, 9)
+  assert.equal(node.visibility, 'visible')
+  assert.equal(node.groupTree, 'turn')
+  assert.deepEqual(node.location, { kind: 'unresolved' })
+  assert.equal(node.data.seq, 9)
+  assert.equal(node.data.turn, 3)
+})
+
+test('manifest declares the 0.3.0-rc.3 compatibility line', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(pkg.version, '0.1.2')
+  assert.equal(pkg.engines.dsh, '^0.3.0-rc.3')
+})

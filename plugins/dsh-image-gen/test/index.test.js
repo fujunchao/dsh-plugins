@@ -36,7 +36,7 @@ function makeConfig(overrides = {}) {
   };
 }
 
-function makeCtx({ credentials, workspaceRoot } = {}) {
+function makeCtx({ credentials, workspaceRoot, workspaces } = {}) {
   const registered = [];
   const ctx = {
     tools: { register: (tool) => registered.push(tool) },
@@ -49,7 +49,8 @@ function makeCtx({ credentials, workspaceRoot } = {}) {
     get: (serviceName) => (serviceName === "credentials" ? credentials : undefined),
     logger: { info() {} },
   };
-  if (workspaceRoot !== undefined) ctx.workspaceRegistry = { list: () => [{ path: workspaceRoot }] };
+  if (workspaces !== undefined) ctx.workspaceRegistry = { list: () => workspaces };
+  else if (workspaceRoot !== undefined) ctx.workspaceRegistry = { list: () => [{ path: workspaceRoot }] };
   ctx.registered = registered;
   return ctx;
 }
@@ -119,7 +120,7 @@ test("generate_image happy path writes files under the workspace output dir", as
   try {
     const result = await tool.execute(
       { prompt: "城市夜景 skyline", n: 2, size: "1024x1024", quality: "low" },
-      { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+      { signal: new AbortController().signal, agent: { session: { id: "session-1", header: { cwd: workspace } } } },
     );
     assert.equal(result.ok, true, result.error);
     assert.equal(result.paths.length, 2);
@@ -140,6 +141,55 @@ test("generate_image happy path writes files under the workspace output dir", as
   }
 });
 
+test("workspace root prefers the workspace whose sessionIds contains the calling session", async () => {
+  const own = mkdtempSync(path.join(tmpdir(), "dsh-image-gen-own-"));
+  const other = mkdtempSync(path.join(tmpdir(), "dsh-image-gen-other-"));
+  const last = mkdtempSync(path.join(tmpdir(), "dsh-image-gen-last-"));
+  const ctx = makeCtx({
+    credentials: { resolve: async () => ({ value: "sk-gw" }) },
+    workspaces: [
+      { path: other, sessionIds: ["another-session"] },
+      { path: own, sessionIds: ["session-1"] },
+      { path: last, sessionIds: ["yet-another-session"] },
+    ],
+  });
+  apply(ctx, makeConfig());
+  const tool = ctx.registered.find((entry) => entry.name === "generate_image");
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => jsonResponse({ data: [{ b64_json: PNG_1X1.toString("base64") }] });
+  try {
+    const result = await tool.execute(
+      { prompt: "a cat" },
+      { signal: new AbortController().signal, agent: { session: { id: "session-1", header: { cwd: other } } } },
+    );
+    assert.equal(result.ok, true, result.error);
+    assert.equal(path.dirname(result.paths[0]), path.join(own, "images"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("workspace root falls back to the session header cwd when no workspace registry exists", async () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "dsh-image-gen-cwd-"));
+  const ctx = makeCtx({ credentials: { resolve: async () => ({ value: "sk-gw" }) } });
+  apply(ctx, makeConfig());
+  const tool = ctx.registered.find((entry) => entry.name === "generate_image");
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => jsonResponse({ data: [{ b64_json: PNG_1X1.toString("base64") }] });
+  try {
+    const result = await tool.execute(
+      { prompt: "a cat" },
+      { signal: new AbortController().signal, agent: { session: { id: "session-1", header: { cwd } } } },
+    );
+    assert.equal(result.ok, true, result.error);
+    assert.equal(path.dirname(result.paths[0]), path.join(cwd, "images"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("edit_image resolves relative inputs and rejects missing files", async () => {
   const workspace = mkdtempSync(path.join(tmpdir(), "dsh-image-gen-ws-"));
   writeFileSync(path.join(workspace, "input.png"), PNG_1X1);
@@ -152,7 +202,7 @@ test("edit_image resolves relative inputs and rejects missing files", async () =
 
   const missing = await tool.execute(
     { imagePaths: ["nope.png"], prompt: "repaint" },
-    { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+    { signal: new AbortController().signal, agent: { session: { id: "session-1", header: { cwd: workspace } } } },
   );
   assert.equal(missing.ok, false);
   assert.match(missing.error, /nope\.png/);
@@ -162,7 +212,7 @@ test("edit_image resolves relative inputs and rejects missing files", async () =
   try {
     const result = await tool.execute(
       { imagePaths: ["input.png"], prompt: "repaint" },
-      { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+      { signal: new AbortController().signal, agent: { session: { id: "session-1", header: { cwd: workspace } } } },
     );
     assert.equal(result.ok, true, result.error);
     assert.ok(existsSync(result.paths[0]));
@@ -197,12 +247,12 @@ test("generate_image and edit_image each send the configured model", async () =>
   try {
     const generated = await generate.execute(
       { prompt: "a cat" },
-      { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+      { signal: new AbortController().signal, agent: { session: { id: "session-1", header: { cwd: workspace } } } },
     );
     assert.equal(generated.ok, true, generated.error);
     const edited = await edit.execute(
       { imagePaths: ["input.png"], prompt: "repaint" },
-      { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+      { signal: new AbortController().signal, agent: { session: { id: "session-1", header: { cwd: workspace } } } },
     );
     assert.equal(edited.ok, true, edited.error);
   } finally {
@@ -244,7 +294,7 @@ test("background rejected by the endpoint keeps the transparency intent via the 
   try {
     const result = await tool.execute(
       { prompt: "一只橘猫", background: "transparent" },
-      { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+      { signal: new AbortController().signal, agent: { session: { id: "session-1", header: { cwd: workspace } } } },
     );
     assert.equal(result.ok, true, result.error);
     assert.equal(result.paths.length, 1);
@@ -290,7 +340,7 @@ test("an existing transparency intent in the prompt is not duplicated", async ()
     const prompt = "一只橘猫，透明背景，只保留主体";
     const result = await tool.execute(
       { prompt, background: "transparent" },
-      { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+      { signal: new AbortController().signal, agent: { session: { id: "session-1", header: { cwd: workspace } } } },
     );
     assert.equal(result.ok, true, result.error);
   } finally {
@@ -325,7 +375,7 @@ test("background=opaque rejected by the endpoint does not touch the prompt", asy
   try {
     const result = await tool.execute(
       { prompt: "一只橘猫", background: "opaque" },
-      { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+      { signal: new AbortController().signal, agent: { session: { id: "session-1", header: { cwd: workspace } } } },
     );
     assert.equal(result.ok, true, result.error);
   } finally {
@@ -360,7 +410,7 @@ test("output_format rejected by the endpoint falls back and names the file by re
   try {
     const result = await tool.execute(
       { prompt: "a cat" },
-      { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+      { signal: new AbortController().signal, agent: { session: { id: "session-1", header: { cwd: workspace } } } },
     );
     assert.equal(result.ok, true, result.error);
     assert.equal(path.extname(result.paths[0]), ".png", "文件后缀必须跟随真实字节");
@@ -392,7 +442,7 @@ test("each droppable parameter is dropped at most once, so a hard failure still 
   try {
     const result = await tool.execute(
       { prompt: "a cat", background: "transparent" },
-      { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+      { signal: new AbortController().signal, agent: { session: { id: "session-1", header: { cwd: workspace } } } },
     );
     assert.equal(result.ok, false);
     assert.match(result.error, /still unsupported/);
@@ -424,7 +474,7 @@ test("a 5xx error is never retried with dropped params", async () => {
   try {
     const result = await tool.execute(
       { prompt: "a cat", background: "transparent" },
-      { signal: new AbortController().signal, agent: { session: { cwd: workspace } } },
+      { signal: new AbortController().signal, agent: { session: { id: "session-1", header: { cwd: workspace } } } },
     );
     assert.equal(result.ok, false);
   } finally {

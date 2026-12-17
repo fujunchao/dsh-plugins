@@ -16,6 +16,7 @@ import {
   selectExpiredTombstones,
   selectOrphanedIds,
   sessionDirectoryFromArtifact,
+  shouldDeferSessionDetach,
   upsertPurgedTombstone,
 } from '../src/core.js'
 
@@ -209,5 +210,25 @@ describe('清除墓碑', () => {
     // session-back 虽已过保留期但原位仍有复活副本，必须继续观察。
     const expired = selectExpiredTombstones(purged, new Set(['session-back']), now, retainMs)
     expect(expired).toEqual(['session-gone'])
+  })
+})
+
+describe('SessionStore live entry 的 detach 延迟判定', () => {
+  it('0.2.x 的 announcing 或 appending 期间必须延迟', () => {
+    expect(shouldDeferSessionDetach({ announcing: true })).toBe(true)
+    expect(shouldDeferSessionDetach({ appending: true })).toBe(true)
+  })
+
+  it('0.3.0 的 announcement === dispatching 期间必须延迟', () => {
+    expect(shouldDeferSessionDetach({ announcement: 'dispatching' })).toBe(true)
+    // 旧字段不存在（undefined）时不得误判为发布中。
+    expect(shouldDeferSessionDetach({ announcement: 'complete' })).toBe(false)
+    expect(shouldDeferSessionDetach({ announcement: 'pending' })).toBe(false)
+    expect(shouldDeferSessionDetach({ announcement: 'failed' })).toBe(false)
+  })
+
+  it('空闲 entry 立即 detach', () => {
+    expect(shouldDeferSessionDetach({})).toBe(false)
+    expect(shouldDeferSessionDetach({ announcing: false, appending: false })).toBe(false)
   })
 })

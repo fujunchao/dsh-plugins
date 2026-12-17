@@ -51,6 +51,9 @@ export function installTaskFirstHint({ ctx, store, logger }) {
   const dispose = prompt.section({
     name: SECTION_NAME,
     order,
+    // 开关切换只改文本、不插默认的英文替换通知（0.2.3 起新 admission 会为文本变化
+    // 生成 notice；空 replacement 表示省略）。指纹敏感中转站不希望前缀多出这类句子。
+    replacement: '',
     text: ({ agent }) => {
       const { state } = store.read()
       if (state.taskFirstHint !== true) return ''

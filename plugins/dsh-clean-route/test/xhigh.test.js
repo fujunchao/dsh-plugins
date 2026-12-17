@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { archiveForm, readText, replaceEntryText, walkFiles } from "../lib/asar.js";
-import { EDITS, applyCommand, inspect, mountedArchive, patchSource } from "../lib/xhigh.js";
+import { EDITS, applyCommand, hasNativeXhigh, inspect, mountedArchive, patchSource, TARGET_ENTRY } from "../lib/xhigh.js";
 
 /** 未打补丁的 google-shared 片段（三处锚点都在）。 */
 const SNIPPET = [
@@ -77,6 +77,21 @@ function makeArchive(dir, targetContent) {
   return { archive, now };
 }
 
+/** 0.3.0-rc.2 / pi-ai 1.9.0 的 google-shared 形态：原生支持 xhigh（枚举 + 两个 switch）。 */
+const NATIVE_SNIPPET = SNIPPET
+  .replace(
+    "    HIGH: GoogleSdkThinkingLevel.HIGH,\n};",
+    "    HIGH: GoogleSdkThinkingLevel.HIGH,\n    XHIGH: GoogleSdkThinkingLevel.XHIGH,\n};",
+  )
+  .replace(
+    '        case "high":\n            return resolvedLevel;',
+    '        case "high":\n        case "xhigh":\n            return resolvedLevel;',
+  )
+  .replace(
+    '        case "high":\n            return "HIGH";\n    }',
+    '        case "high":\n            return "HIGH";\n        case "xhigh":\n            return "XHIGH";\n    }',
+  );
+
 test("patchSource 三处锚点各命中一次，且幂等", () => {
   const first = patchSource(SNIPPET);
   assert.equal(first.changed, true);
@@ -85,6 +100,14 @@ test("patchSource 三处锚点各命中一次，且幂等", () => {
   assert.ok(first.source.includes('case "xhigh":'));
   const second = patchSource(first.source);
   assert.equal(second.changed, false);
+});
+
+test("0.3.0-rc.2 原生 xhigh：识别为 native，patchSource 不再改写源码", () => {
+  assert.equal(hasNativeXhigh(NATIVE_SNIPPET), true);
+  assert.equal(hasNativeXhigh(SNIPPET), false);
+  const result = patchSource(NATIVE_SNIPPET);
+  assert.equal(result.changed, false, "原生支持时不得把枚举改回裸字符串");
+  assert.equal(result.source, NATIVE_SNIPPET);
 });
 
 test("锚点漂移时停手，不产生半截改动", () => {
@@ -165,4 +188,10 @@ test("inspect 给出形态、是否挂载与补丁命令", () => {
   assert.match(status.command, /apply$/);
   assert.equal(typeof mountedArchive().form, "string");
   assert.match(applyCommand(), /xhigh\.mjs/);
+  if (status.exists) {
+    // 目标版本：0.3.0-rc.2 / pi-ai 1.9.0 原生支持 xhigh，patched 必须为 true 且 native 为 true。
+    assert.equal(status.native, hasNativeXhigh(readText(join(status.resources, "app.asar"), TARGET_ENTRY)));
+    assert.equal(status.patched, status.native === true || status.patched);
+    if (status.native === true) assert.equal(status.patched, true, "native 应视为可用（patched=true）");
+  }
 });

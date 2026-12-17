@@ -38,6 +38,7 @@ window.__ModuleLoader__.load({
 
     const zh = {
       navTitle: "图片生成",
+      summary: "通过 OpenAI Images 兼容端点提供 generate_image / edit_image 工具",
       heroKicker: "DSH · IMAGE GENERATION",
       heroTitle: "图片生成（gpt-image）",
       heroSubtitle: "通过 OpenAI Images 兼容端点为模型提供 generate_image / edit_image 工具。端点与模型名可自定义；API Key 只写入 DSH 凭据服务，不会回显到浏览器。",
@@ -89,6 +90,7 @@ window.__ModuleLoader__.load({
 
     const en = {
       navTitle: "Image Generation",
+      summary: "Provides generate_image / edit_image tools via an OpenAI Images compatible endpoint",
       heroKicker: "DSH · IMAGE GENERATION",
       heroTitle: "Image generation (gpt-image)",
       heroSubtitle: "Provides generate_image / edit_image tools via an OpenAI Images compatible endpoint. Endpoint and model are configurable; API keys are stored in the DSH credentials service only and never echoed back to the browser.",
@@ -593,6 +595,11 @@ window.__ModuleLoader__.load({
 
     const inject = ["slots", "locale", "remote", "remote.credentials", "configForms"];
 
+    function ImageGenSettingsItem(props) {
+      if (props.view === "summary") return props.t("summary");
+      return ImageGenSettingsPage(props);
+    }
+
     function apply(ctx) {
       installStyles();
       const t = ctx.locale.bind(LOCALE_NAMESPACE);
@@ -609,6 +616,16 @@ window.__ModuleLoader__.load({
             locale: LOCALE_NAMESPACE,
             inject: () => ({ scope, credentials, t }),
           }, ImageGenSettingsPage))), "dsh-image-gen: settings section");
+      ctx.effect(() => ctx.configForms.whileServed([SETTINGS_NAMESPACE], () =>
+        ctx.slots.inject("plugins.item", () =>
+          ctx.slots.register({
+            name: "plugins.item",
+            id: SETTINGS_NAMESPACE,
+            order: 65,
+            label: () => t("navTitle"),
+            locale: LOCALE_NAMESPACE,
+            inject: () => ({ scope, credentials, t }),
+          }, ImageGenSettingsItem))), "dsh-image-gen: settings item");
     }
 
     exports.apply = apply;

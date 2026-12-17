@@ -45,6 +45,7 @@ window.__ModuleLoader__.load({
       saveFailed: "保存失败",
       xhighTitle: "xhigh 第四档（已迁移）",
       xhighPatched: "已打补丁，xhigh 可用",
+      xhighNative: "宿主原生支持 xhigh（无需补丁）",
       xhighMissing: "未打补丁：选 xhigh 会报 Unsupported Google thinking level mapping",
       xhighUnknown: "无法检查",
       xhighFix: "写入补丁",
@@ -132,6 +133,7 @@ window.__ModuleLoader__.load({
       saveFailed: "Failed to save",
       xhighTitle: "xhigh tier (moved)",
       xhighPatched: "Patched — xhigh available",
+      xhighNative: "Native xhigh support (no patch needed)",
       xhighMissing: "Not patched: picking xhigh throws Unsupported Google thinking level mapping",
       xhighUnknown: "Cannot inspect",
       xhighFix: "Write patch",
@@ -458,7 +460,13 @@ window.__ModuleLoader__.load({
       }
 
       const xhigh = state.xhigh ?? {};
-      const xhighTag = xhigh.exists !== true ? { kind: "", text: t("xhighUnknown") } : xhigh.patched ? { kind: "good", text: t("xhighPatched") } : { kind: "bad", text: t("xhighMissing") };
+      const xhighTag = xhigh.exists !== true
+        ? { kind: "", text: t("xhighUnknown") }
+        : xhigh.native === true
+          ? { kind: "good", text: t("xhighNative") }
+          : xhigh.patched
+            ? { kind: "good", text: t("xhighPatched") }
+            : { kind: "bad", text: t("xhighMissing") };
 
       return h(
         "div",
@@ -835,6 +843,25 @@ window.__ModuleLoader__.load({
             ),
           ),
         "clean-route: plugins row config",
+      );
+      // 同时挂进「插件 → 内置插件配置」分组：点卡片直接进完整配置页。
+      // item id 与 row id 相同，插件页的 rowIcons 才能按 id 取到图标。
+      ctx.effect(
+        () =>
+          ctx.slots.inject("plugins.item", () =>
+            ctx.slots.register(
+              {
+                name: "plugins.item",
+                id: "clean-route",
+                order: 61,
+                label: () => t("title"),
+                locale: NS,
+                inject: () => ({ t }),
+              },
+              CleanRouteCard,
+            ),
+          ),
+        "clean-route: plugins item config",
       );
     }
 

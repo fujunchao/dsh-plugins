@@ -301,8 +301,14 @@ test('结构检测是看结构、不是搜 XHIGH 字符串', () => {
   const mention = ORIGINAL_TEXT.replace('Shared utilities for Google Generative AI and Google Vertex providers.', 'Mentions XHIGH but is not patched.')
   assert.equal(inspectSource(mention).state, 'missing')
 
-  // 等级表里的值必须是裸字符串：宿主的 @google/genai 没有 ThinkingLevel.XHIGH。
-  const wrongValue = PATCHED_TEXT.replace('    XHIGH: "XHIGH",', '    XHIGH: GoogleSdkThinkingLevel.XHIGH,')
+  // 0.3.0-rc.2 / pi-ai 1.9.0 起等级表引用 SDK 枚举（@google/genai 已有 ThinkingLevel.XHIGH）＝ 原生支持。
+  const nativeValue = PATCHED_TEXT.replace('    XHIGH: "XHIGH",', '    XHIGH: GoogleSdkThinkingLevel.XHIGH,')
+  const native = inspectSource(nativeValue)
+  assert.equal(native.state, 'native')
+  assert.deepEqual(native.edits.map((edit) => edit.applied), [true, true, true])
+
+  // 值不是 XHIGH 的枚举（例如写成 HIGH）仍算写错 → missing，交给补丁修。
+  const wrongValue = PATCHED_TEXT.replace('    XHIGH: "XHIGH",', '    XHIGH: GoogleSdkThinkingLevel.HIGH,')
   const wrong = inspectSource(wrongValue)
   assert.equal(wrong.state, 'missing')
   assert.deepEqual(wrong.edits.map((edit) => edit.applied), [false, true, true])
@@ -396,8 +402,28 @@ test('部分补过（1/3、2/3）：报 missing 并点名缺口，apply 补齐�
   }
 })
 
-test('XHIGH 项值写错（非裸字符串）：报 missing，apply 就地改值、不插重复键', (t) => {
-  const wrong = PATCHED_TEXT.replace('    XHIGH: "XHIGH",', '    XHIGH: GoogleSdkThinkingLevel.XHIGH,')
+test('原生 xhigh（GoogleSdkThinkingLevel.XHIGH）：判 native，apply 不写任何文件、不留备份', (t) => {
+  const native = PATCHED_TEXT.replace('    XHIGH: "XHIGH",', '    XHIGH: GoogleSdkThinkingLevel.XHIGH,')
+  const { installDir, resourcesDir, archivePath } = makeInstall(t, { googleShared: native })
+  const before = readFileSync(archivePath)
+
+  const status = patchStatus({ installDir })
+  assert.equal(status.state, 'native')
+  assert.match(status.detail, /^native:/)
+  assert.match(status.detail, /原生支持/)
+  assert.deepEqual(status.edits.map((edit) => edit.applied), [true, true, true])
+
+  const result = applyPatch({ installDir })
+  assert.equal(result.ok, true)
+  assert.equal(result.state, 'native')
+  assert.equal(result.changed, false)
+  assert.equal(result.backupPath, null)
+  assert.equal(sha256(readFileSync(archivePath)), sha256(before), 'native 不得改写归档')
+  assert.deepEqual(backupNames(resourcesDir), [], 'native 不得新增备份')
+})
+
+test('XHIGH 项值写错（不是 XHIGH 的枚举）：报 missing，apply 就地改值、不插重复键', (t) => {
+  const wrong = PATCHED_TEXT.replace('    XHIGH: "XHIGH",', '    XHIGH: GoogleSdkThinkingLevel.HIGH,')
   const { installDir, archivePath } = makeInstall(t, { googleShared: wrong })
   assert.equal(patchStatus({ installDir }).state, 'missing')
 
@@ -681,7 +707,7 @@ test('打出来的补丁在真实代码路径上生效：xhigh 解析 + 线上�
 // 真实安装：只读观察（不写、不打补丁）
 // ---------------------------------------------------------------------------
 
-test('真实安装：只读状态可判定（当前应为 missing），读取与 dryRun 都不改动任何文件', (t) => {
+test('真实安装：只读状态可判定（0.3.0-rc.2 原生 xhigh → native），读取与 dryRun 都不改动任何文件', (t) => {
   // 安装目录不再写死在源码里，而是从运行中的进程推导（纯 Node 下推不出来）。
   // 想在这台机器上覆盖这段，就把 DSH_INSTALL_DIR 指向真实的 DSH 安装目录。
   const installDir = resolveInstallDir()
@@ -702,8 +728,15 @@ test('真实安装：只读状态可判定（当前应为 missing），读取与
   t.diagnostic('detail: ' + status.detail)
   t.diagnostic(`dryRun：ok=${dry.ok} state=${dry.state} changed=${dry.changed} | ${dry.detail}`)
 
-  assert.ok(status.state === 'missing' || status.state === 'patched', '真实归档状态应可判定：' + status.state)
-  if (status.state === 'missing') assert.match(status.detail, /^missing: 3\/3/)
+  assert.ok(['native', 'missing', 'patched'].includes(status.state), '真实归档状态应可判定：' + status.state)
+  if (status.state === 'native') {
+    assert.match(status.detail, /^native:/)
+    assert.match(status.detail, /原生支持/)
+    assert.deepEqual(status.edits.map((edit) => edit.applied), [true, true, true])
+    assert.equal(dry.state, 'native')
+    assert.equal(dry.changed, false, 'native 的 dryRun 不得声称会写盘')
+  }
+  if (status.state === 'missing') assert.match(status.detail, /^missing: [123]\/3/)
   assert.equal(status.entryPath, googleSharedEntry)
   assert.equal(typeof status.appVersion, 'string', '应能报出宿主版本')
   assert.equal(after.size, before.size, '只读操作不得改变归档大小')

@@ -10,6 +10,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
+import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -572,7 +573,7 @@ export function apply(ctx: Context & AppContext, config: Config): void {
         }
         progress(`✅ ${spec.label} 完成${verdict ? `（${verdict}）` : ''}`)
         status.finishRun(run, {})
-        return { ok: true, action, member: spec.label, text: r.text, verdict: verdict ?? '', ...(r.structured === undefined ? {} : { structured: r.structured }), error: '' }
+        return { ok: true, action, member: spec.label, text: r.text, verdict: verdict ?? '', ...(r.structured === undefined ? {} : { structured: r.structured as JsonValue }), error: '' }
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e)
         progress(`❌ 失败：${msg}`)

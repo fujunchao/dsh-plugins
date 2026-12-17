@@ -62,6 +62,7 @@ test('默认关：注册了 section，但文本为空', () => {
   assert.equal(ctx.registered.length, 1)
   assert.equal(ctx.registered[0].name, SECTION_NAME)
   assert.equal(ctx.registered[0].order, 43, '排在 TEAM_POLICY 之后')
+  assert.equal(ctx.registered[0].replacement, '', '0.2.3 起文本变化默认会插英文通知；空 replacement 抑制它')
   assert.equal(ctx.registered[0].text({ agent }), '')
 })
 

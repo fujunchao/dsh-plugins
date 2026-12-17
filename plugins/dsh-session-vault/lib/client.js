@@ -10,10 +10,9 @@ Object.defineProperties(exports, {
 let _deepseek_ai_dsh_client_ui_primitives = require("@deepseek-ai/dsh-client-ui-primitives");
 let react = require("react");
 let react_jsx_runtime = require("react/jsx-runtime");
-//#region src/contract.ts
+// src/contract.ts
 const API_PREFIX = "/dsh-session-vault/api";
-//#endregion
-//#region src/client.tsx
+// src/client.tsx
 const name = "dsh-session-vault/client";
 const inject = [
 	"slots",
@@ -23,8 +22,16 @@ const inject = [
 ];
 const NS = "dsh-session-vault";
 const STYLE_ID = "dsh-session-vault-style";
-const zh = { nav: "会话保险库" };
-const en = { nav: "Session Vault" };
+/** 左侧栏入口与主面板共用的 id（sidebar.panellist.id === main.key）。 */
+const PANEL_ID = "session-vault";
+const zh = {
+	nav: "会话保险库",
+	summary: "归档恢复、无限制回收站、批量操作与永久清除会话记录"
+};
+const en = {
+	nav: "Session Vault",
+	summary: "Archive and restore sessions, unlimited trash, batch actions, and permanent session-record cleanup"
+};
 const STYLE = `
 .dsv-root { display:flex; flex-direction:column; gap:16px; min-width:0; color:var(--dsw-alias-label-primary,#111827); }
 .dsv-hero { position:relative; overflow:hidden; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:18px; padding:20px; border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.16)); border-radius:16px; background:linear-gradient(135deg,rgba(49,91,255,.10),rgba(45,212,191,.07) 58%,transparent); }
@@ -57,7 +64,11 @@ const STYLE = `
 .dsv-empty { padding:40px 20px; text-align:center; color:var(--dsw-alias-label-tertiary,#98a2b3); font-size:12px; }
 .dsv-footer { position:sticky; bottom:0; z-index:3; display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:11px 12px; border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.16)); border-radius:14px; background:var(--dsw-alias-bg-base,rgba(255,255,255,.88)); backdrop-filter:blur(12px); box-shadow:0 6px 22px rgba(16,24,40,.10); }
 .dsv-spacer { flex:1; }
+.dsv-page { box-sizing:border-box; height:100%; overflow-x:hidden; overflow-y:auto; overscroll-behavior:contain; padding:calc(28px + var(--dsh-frame-top-clearance,0px)) clamp(20px,4vw,48px) 40px; }
+.dsv-page-inner { width:100%; min-width:0; max-width:960px; margin:0 auto; }
+.dsv-page .dsv-footer { bottom:12px; }
 @media (max-width:760px) { .dsv-hero { grid-template-columns:1fr; } .dsv-stats { justify-content:stretch; } .dsv-stat { flex:1; min-width:0; } .dsv-row { grid-template-columns:26px minmax(0,1fr); } .dsv-row-side { grid-column:2; justify-content:flex-start; } }
+@media (max-width:760px) { .dsv-page { padding-inline:16px; } }
 @media (prefers-reduced-motion:reduce) { .dsv-root * { scroll-behavior:auto!important; transition:none!important; } }
 `;
 function formatBytes(bytes) {
@@ -418,6 +429,30 @@ function SessionVault({ sessions, workspaces }) {
 		]
 	});
 }
+function SessionVaultSettingsItem({ view, sessions, workspaces, t }) {
+	if (view === "summary") return t("summary");
+	return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(SessionVault, {
+		sessions,
+		workspaces
+	});
+}
+/** 左侧栏入口打开的主面板：同一份会话保险库内容，放进带最大宽度和滚动的主区域。 */
+function SessionVaultPage({ sessions, workspaces }) {
+	return /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+		className: "dsv-page",
+		children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+			className: "dsv-page-inner",
+			children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(SessionVault, {
+				sessions,
+				workspaces
+			})
+		})
+	});
+}
+/** 左侧栏入口图标；按钮、标签和选中态由 sidebar 的 panel list 负责。 */
+function SessionVaultPanelIcon({ size }) {
+	return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconArchiveOutlineRegular, { size });
+}
 function apply(ctx) {
 	document.getElementById(STYLE_ID)?.remove();
 	const style = document.createElement("style");
@@ -445,13 +480,38 @@ function apply(ctx) {
 			})
 		}, SessionVault);
 	});
+	ctx.slots.inject("plugins.item", () => ctx.slots.register({
+		name: "plugins.item",
+		id: "dsh-session-vault",
+		order: 66,
+		label: () => t("nav"),
+		locale: NS,
+		inject: () => ({
+			sessions,
+			workspaces,
+			t
+		})
+	}, SessionVaultSettingsItem));
+	ctx.slots.inject("main", () => ctx.slots.register({
+		name: "main",
+		key: PANEL_ID,
+		inject: () => ({
+			sessions,
+			workspaces
+		})
+	}, SessionVaultPage));
+	ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({
+		name: "sidebar.panellist",
+		id: PANEL_ID,
+		order: 22,
+		label: () => t("nav")
+	}, SessionVaultPanelIcon));
 }
 var client_default = {
 	name,
 	inject,
 	apply
 };
-//#endregion
 exports.apply = apply;
 exports.default = client_default;
 exports.inject = inject;

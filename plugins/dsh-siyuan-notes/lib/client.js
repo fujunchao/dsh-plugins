@@ -5107,7 +5107,9 @@ window.__ModuleLoader__.load({
 				}
 				let reference;
 				try {
-					reference = props.sessions.retain(sessionId, { source: "sidebarView" });
+					// 0.3.0：渲染 Conversation 的引用必须保留 conversation 子要素，
+					// 否则内嵌会话读到的是空/陈旧快照（升级指南 v0.2.2-rc.3）。
+					reference = props.sessions.retain(sessionId, { source: "sidebarView", facets: { conversation: true } });
 				} catch {
 					reference = undefined;
 				}

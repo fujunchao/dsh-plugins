@@ -64,8 +64,12 @@ test("插件把净化接在 system-prompt/assemble 出口，且只对净化路�
   assert.equal(typeof handler, "function");
 
   const scrubbed = await handler(assembly(), { modelSelection: { provider: "google", model: "gemini-4-hydrogen" } }, async () => assembly());
+  // 0.3.0-rc.2 起 drop 用空文本撤回（不是把 section 从数组里删掉）：省略不会撤回已准入的旧指令。
   const names = scrubbed.sections.map((section) => section.name);
-  assert.deepEqual(names, ["deployment:persona-prefix", "captured:body"]);
+  assert.deepEqual(names, ["harness:identity", "deployment:persona-prefix", "captured:body", "harness:source"]);
+  assert.equal(scrubbed.sections.find((section) => section.name === "harness:identity").text, "");
+  assert.equal(scrubbed.sections.find((section) => section.name === "harness:source").text, "");
+  assert.ok(scrubbed.sections.find((section) => section.name === "deployment:persona-prefix").text.length > 0);
   assert.deepEqual(scrubbed.contexts.map((context) => context.name), ["memory"]);
 
   const untouched = await handler(assembly(), { modelSelection: { provider: "deepseek", model: "deepseek-v4.1-flash" } }, async () => assembly());

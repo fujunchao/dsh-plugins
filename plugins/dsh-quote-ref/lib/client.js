@@ -358,7 +358,7 @@ window.__ModuleLoader__.load({
         }
       }
       var phase = shell.snapshot && shell.snapshot.phase;
-      if (phase === "adjudicating" || phase === "submitting") return "busy";
+      if (phase === "adjudicating" || phase === "submitting" || phase === "sending") return "busy";
       return "failed";
     }
 

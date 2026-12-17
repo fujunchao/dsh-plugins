@@ -37,8 +37,8 @@ and the model still receives the exact passage together with its origin (turn + 
 
 ## Requirements
 
-- DeepSeekRuntime desktop **0.2.2-rc.3 or newer** (`engines.dsh` is `>=0.2.2-rc.3 <0.3.0-0`); developed and
-  verified against `0.2.2-rc.5` on Windows 11 x64.
+- DeepSeekRuntime desktop **0.3.0-rc.3 or newer within the 0.3.x line** (`engines.dsh` is `^0.3.0-rc.3`); developed and
+  verified against `0.3.0-rc.3` on Windows 11 x64.
 - No build step, no npm dependencies, no network calls (unless you opt into `probeUrl`).
 
 ## Install

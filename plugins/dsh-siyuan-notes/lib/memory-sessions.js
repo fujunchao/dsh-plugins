@@ -109,11 +109,17 @@ export function createMemorySessions(options) {
   };
   const cwdOf = agent => agent?.session?.header?.cwd ?? agent?.session?.cwd;
   const snapshotRetryMs = options.snapshotRetryMs ?? 30_000;
+  // 0.3.0 的 AgentRegistry 已没有 roots()，Agent 上也没有 parentAgent：托管子代理改由
+  // ctx.subagents.rootOf(agent) 判定（普通存活 Agent 返回自身；非托管/失效实例抛
+  // UNAUTHORIZED），没有该服务时退回 Session 头部的 origin。
   const isRoot = agent => {
     if (options.isRoot) return options.isRoot(agent);
-    const registry = service('agents');
-    if (typeof registry?.roots === 'function') return [...registry.roots()].some(root => root === agent || (agent.id && root.id === agent.id));
-    return !agent?.parentAgent;
+    if (!agent) return false;
+    const subagents = service('subagents');
+    if (typeof subagents?.rootOf === 'function') {
+      try { return subagents.rootOf(agent) === agent; } catch { /* UNAUTHORIZED：按非根处理 */ }
+    }
+    try { return agent?.session?.header?.origin !== 'subagent'; } catch { return true; }
   };
 
   // 每步同步保存尚未整理的片段；压缩之后绝不再从会话重新读取。
@@ -452,8 +458,13 @@ export function createMemorySessions(options) {
     distill: async agent => { if (!get(agent)) void start(agent); const state = get(agent); if (!state) return { ok: false, written: 0, reason: '没有可用会话' }; if (!recording(agent)) return { ok: false, written: 0, reason: '当前会话已关闭记录' }; capture(state, messagesOf(agent)); return launch(state, true); },
     idle: id => states.get(id)?.pending ?? Promise.resolve(),
     /** 被会话级指令或面板停止记录的会话；全局开关另算。 */
-    blockedSessions: () => [...states.values()].filter(state => state.blocked).map(state => ({ sessionId: state.id, blockedBy: state.blockedBy || 'user',
-      title: String(state.agent?.session?.header?.title ?? state.agent?.session?.title ?? '').slice(0, 60) })),
+    blockedSessions: () => [...states.values()].filter(state => state.blocked).map(state => {
+      const session = state.agent?.session;
+      let title = '';
+      try { title = service('sessionTitle')?.get?.(session)?.title ?? ''; } catch { /* 旧宿主没有该服务 */ }
+      title ||= session?.header?.title ?? session?.title ?? '';
+      return { sessionId: state.id, blockedBy: state.blockedBy || 'user', title: String(title).slice(0, 60) };
+    }),
     diagnostics: id => { const state = states.get(id); return state ? { sessionId: id, scope: state.scope, section: state.section, pressure: { ...state.pressure }, distill: { ...state.distill }, queuedChars: state.queuedChars, recall: { lines: [...state.recall.lines], key: state.recall.key ?? null, failures: state.recall.failures ?? 0, lastError: state.recall.lastError ?? '' }, recording: !state.blocked && !options.recordingDisabled?.(), blockedBy: state.blockedBy } : null; },
     dispose: () => { disposed = true; reset(); },
   };

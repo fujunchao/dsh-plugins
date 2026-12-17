@@ -81,6 +81,7 @@ Phase 1 初调（谭溯源）→ Phase 2 大纲（季要纲）→ 🟡 用户确
 | `assemble` | 傅梓铭 | `title`、`sections`（可选 `references`） |
 
 浏览器端：设置面板「深度研究团队」页（团队介绍 + 实时运行监视器：full 暂停等待确认时显示 🟡）。
+状态接口沿用宿主 `webServer` 的默认鉴权（DSH 0.3.0-rc.2 起 `auth` 默认 `required`）：请求须带已登录 Web GUI 的会话 cookie；面板的 `fetch` 显式使用 `credentials: 'same-origin'`，未认证请求会得到 401/403。
 
 ## 降级与兜底（对齐原版超时降级表）
 
@@ -129,7 +130,7 @@ dsh --profile web plugin add 'link:~/.dsh/plugins/dsh-research-team'
 dsh --profile web            # 重启后生效
 ```
 
-要求：DSH `>=0.2.2-rc.3 <0.3.0-0`（见 `package.json` 的 `engines.dsh`）。插件依赖宿主提供的 `tools` / `subagents` 服务，并需要可用的模型额度——每位专家都是一次真实的子代理调用。
+要求：DSH `^0.3.0-rc.3`（见 `package.json` 的 `engines.dsh`）。插件依赖宿主提供的 `tools` / `subagents` 服务，并需要可用的模型额度——每位专家都是一次真实的子代理调用。
 
 ## 构建
 

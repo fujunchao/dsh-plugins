@@ -48,6 +48,7 @@ window.__ModuleLoader__.load({
 
     const zh = {
       navTitle: "Web 搜索",
+      summary: "为内置 web_search 选择 Tavily、Grok、OpenAI 或 Gemini 后端",
       heroKicker: "DSH · WEB SEARCH PROVIDER",
       heroTitle: "多后端 Web 搜索",
       heroSubtitle: "为内置 web_search 工具选择 Tavily、Grok、OpenAI 或 Gemini 后端。API Key 只写入 DSH 凭据服务，不会回显到浏览器。",
@@ -98,6 +99,7 @@ window.__ModuleLoader__.load({
 
     const en = {
       navTitle: "Web Search",
+      summary: "Choose Tavily, Grok, OpenAI, or Gemini as the backend for the built-in web_search tool",
       heroKicker: "DSH · WEB SEARCH PROVIDER",
       heroTitle: "Multi-backend Web search",
       heroSubtitle: "Pick Tavily, Grok, OpenAI, or Gemini for the built-in web_search tool. API keys are stored in the DSH credentials service only and never echoed back to the browser.",
@@ -660,6 +662,15 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /**
+     * 「插件 → 内置插件配置」卡片入口：summary 视图只给一句摘要，
+     * 点开后的 page 视图沿用现有设置页（props 原样转交）。
+     */
+    function SearchSettingsCard(props) {
+      if (props.view === "summary") return props.t("summary");
+      return React.createElement(SearchSettingsPage, props);
+    }
+
     const inject = ["slots", "locale", "remote", "remote.credentials", "configForms"];
 
     function apply(ctx) {
@@ -678,6 +689,18 @@ window.__ModuleLoader__.load({
             locale: LOCALE_NAMESPACE,
             inject: () => ({ scope, credentials, t }),
           }, SearchSettingsPage))), "web-search-multi: settings section");
+
+      // 「插件 → 内置插件配置」分组里的卡片入口：命名空间没被服务时不显示卡片。
+      ctx.effect(() => ctx.configForms.whileServed([SETTINGS_NAMESPACE], () =>
+        ctx.slots.inject("plugins.item", () =>
+          ctx.slots.register({
+            name: "plugins.item",
+            id: SETTINGS_NAMESPACE,
+            order: 64,
+            label: () => t("navTitle"),
+            locale: LOCALE_NAMESPACE,
+            inject: () => ({ scope, credentials, t }),
+          }, SearchSettingsCard))), "web-search-multi: item config");
     }
 
     exports.apply = apply;

@@ -782,8 +782,13 @@ export function createConfigSchema() {
  * The dependency-free `Config` implementation.
  *
  * Implements Standard Schema v1 (`~standard.validate`) plus JSON Schema metadata
- * (`~standard.jsonSchema`, `toJSON()`, `toString()`), which is what the Host settings form
- * reads when it can introspect a plugin schema.
+ * (`~standard.jsonSchema`).
+ *
+ * Deliberately exposes **no `toJSON()`**: the 0.3.0 Host settings service treats any
+ * `Config` with `toJSON` as a Schemastery schema and reads `schema.meta.volatile`; this
+ * plain fallback has no `meta`, so that path would throw (the same crash class as the
+ * 0.2.2-rc.5 CAD schema). Without `toJSON` the settings service skips the form; the panel
+ * remains the place where these connection settings are edited.
  *
  * @returns {object}
  */
@@ -836,9 +841,6 @@ export function createPlainConfigSchema() {
         input: () => jsonSchema,
         output: () => jsonSchema,
       },
-    },
-    toJSON() {
-      return jsonSchema;
     },
     toString() {
       return JSON.stringify(jsonSchema);

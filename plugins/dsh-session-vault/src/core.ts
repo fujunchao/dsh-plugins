@@ -4,6 +4,31 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export const SESSION_ID_RE = /^(?:session-)?[0-9a-fA-F-]{1,200}$/
 
+/**
+ * SessionStore 内部 live entry 上与 detach 延迟有关的字段。
+ *
+ * DSH 0.2.x 用 `announcing: boolean` 表示 `session/created` 公告正在进行；
+ * 0.3.0 起改为 `announcement: 'pending' | 'dispatching' | 'complete' | 'failed'`。
+ * 两套形状取并集，便于在升级前后都能识别“正在发布，必须延迟 detach”。
+ */
+export interface SessionDetachEntryShape {
+  appending?: boolean
+  announcing?: boolean
+  announcement?: 'pending' | 'dispatching' | 'complete' | 'failed'
+}
+
+/**
+ * 该 live entry 是否正处于发布流程中，必须通过 `detachRequested` 延迟 detach。
+ *
+ * @param entry - SessionStore 内部 entry（只读形状）。
+ * @returns 为 true 时调用方应置 `detachRequested = true`，等发布流程结束后由 Store 自行 detach。
+ */
+export function shouldDeferSessionDetach(entry: SessionDetachEntryShape): boolean {
+  return entry.appending === true
+    || entry.announcing === true
+    || entry.announcement === 'dispatching'
+}
+
 function isLoopbackIpv4(value: string): boolean {
   const parts = value.split('.')
   return parts.length === 4

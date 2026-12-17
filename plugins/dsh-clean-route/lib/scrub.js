@@ -18,6 +18,12 @@ const INTERPOLATION_MARK = "{{";
  * @param {object|undefined} context 组装上下文（含 modelSelection）
  * @param {object} compiled compileRules() 的产物
  * @returns {{ applied: boolean, assembly: object, hits: object }}
+ *
+ * 0.2.3 起（DSH 0.3.0-rc.2 实测）系统提示词按 section 累计准入：
+ *  - 「省略」一个已准入的 section 不会撤回它的指令，只有空文本才会；
+ *  - AssembledSection 的 `order` 必须是有限数字，否则 system/message 无法提交。
+ * 因此 drop 返回空文本而不是删除；append / carrier 必须补 order；被改写文本的
+ * section 带 `replacement: ""`，避免新 admission 插入默认的英文替换通知。
  */
 export function scrubAssembly(assembly, context, compiled) {
   const hits = {
@@ -32,14 +38,44 @@ export function scrubAssembly(assembly, context, compiled) {
   if (selection === undefined || selection === null) return { applied: false, assembly, hits };
   if (!compiled.match(selection.provider, selection.model)) return { applied: false, assembly, hits };
 
+  const original = Array.isArray(assembly.sections) ? assembly.sections : [];
+  const orders = original
+    .map((section) => section.order)
+    .filter((order) => typeof order === "number" && Number.isFinite(order));
+  const minOrder = orders.length === 0 ? 0 : Math.min(...orders);
+  const maxOrder = orders.length === 0 ? 0 : Math.max(...orders);
+
   const sections = [];
   if (compiled.carrierText !== null) {
     hits.carrierApplied = true;
-    sections.push({ name: "clean-route:carrier", text: compiled.carrierText, interpolate: false });
+    // 整份接管：原 section 不能删（已准入的旧指令不会因省略而撤回），全部清空文本，
+    // 再把载体放在最前；已退役的 section 保留退休通知原样透传。
+    for (const section of original) {
+      if (section.retire === true) {
+        sections.push(section);
+        continue;
+      }
+      sections.push({ ...section, text: "", interpolate: false, replacement: "" });
+    }
+    sections.push({
+      name: "clean-route:carrier",
+      text: compiled.carrierText,
+      interpolate: false,
+      replacement: "",
+      order: minOrder - 1,
+    });
   } else {
-    for (const section of assembly.sections) {
+    for (const section of original) {
+      // 退役通知原样透传：清空文本会让退役无法被记录。
+      if (section.retire === true) {
+        sections.push(section);
+        continue;
+      }
       if (compiled.dropSections.has(section.name)) {
         hits.droppedSections.push(section.name);
+        // 用空文本撤回（不是从数组里删掉）：首次装配空文本不会被准入，
+        // 已准入的旧指令会被明确撤回；replacement: "" 抑制默认替换通知。
+        sections.push({ ...section, text: "", interpolate: false, replacement: "" });
         continue;
       }
       let text = section.text;
@@ -54,13 +90,22 @@ export function scrubAssembly(assembly, context, compiled) {
         text = scrubbed;
         if (interpolate !== false && text.includes(INTERPOLATION_MARK)) interpolate = false;
       }
-      const unchanged = text === section.text && interpolate === section.interpolate;
-      sections.push(unchanged ? section : { ...section, text, ...(interpolate === undefined ? {} : { interpolate }) });
+      const changed = text !== section.text || interpolate !== section.interpolate;
+      sections.push(changed
+        ? { ...section, text, ...(interpolate === undefined ? {} : { interpolate }), replacement: "" }
+        : section);
     }
   }
 
-  for (const entry of compiled.appendSections) {
-    sections.push({ name: entry.name, text: entry.text, interpolate: false });
+  for (const [index, entry] of compiled.appendSections.entries()) {
+    // order 必须是有限数字：排在已有 section 之后，且按 append 顺序稳定。
+    sections.push({
+      name: entry.name,
+      text: entry.text,
+      interpolate: false,
+      replacement: "",
+      order: maxOrder + 1 + index,
+    });
     hits.appendedSections.push(entry.name);
   }
 

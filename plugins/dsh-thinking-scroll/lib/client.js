@@ -120,12 +120,13 @@ window.__ModuleLoader__.load({
 
     // The reasoning body is the last child div inside the DisclosureRow shell:
     // root[data-variant="think"][data-expanded] > shell > (header row, body).
-    // The [class$="_thinkBody"] fallback covers a future shell whose semantic
-    // class suffix survives the build hash prefix.
+    // The CSS-module class suffix ("_thinkBody") is the more stable signal and
+    // is tried first; the structural path stays as a fallback for a shell whose
+    // class naming changes.
     function bodyElementOf(block) {
-      const structural = block.querySelector(":scope > div > div:last-child");
-      if (structural !== null) return structural;
-      return block.querySelector('[class$="_thinkBody"]');
+      const semantic = block.querySelector('[class$="_thinkBody"]');
+      if (semantic !== null) return semantic;
+      return block.querySelector(":scope > div > div:last-child");
     }
 
     function isNearBottom(el) {
@@ -429,6 +430,7 @@ window.__ModuleLoader__.load({
 
     exports.apply = apply;
     exports.inject = inject;
+    exports.__test = { bodyElementOf };
     return module.exports;
   },
 });

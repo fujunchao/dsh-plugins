@@ -1,11 +1,13 @@
 import type { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ISessions, SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { IWorkspaces, WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { Button, Input, Pill, RiskConfirmation } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
   IconArchiveOutlineMedium,
+  IconArchiveOutlineRegular,
   IconRefreshOutlineRegular,
   IconSearchOutlineRegular,
   IconTrashOutlineRegular,
@@ -26,10 +28,48 @@ export const inject = ['slots', 'locale', 'sessions', 'workspaces']
 
 const NS = 'dsh-session-vault'
 const STYLE_ID = 'dsh-session-vault-style'
+/** 左侧栏入口与主面板共用的 id（sidebar.panellist.id === main.key）。 */
+const PANEL_ID = 'session-vault'
 
-declare module '@deepseek-ai/dsh-client-locale/client' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
-    [NS]: 'nav'
+    [NS]: 'nav' | 'summary'
+  }
+  /**
+   * 插件页「内置插件配置」卡片槽（DSH 0.3.0-rc.2 的 `plugins.item` 契约）。
+   * 本插件的 node_modules 没有安装 @deepseek-ai/dsh-client-ui-plugin-manager，
+   * 这里只声明本插件用到的 owner 面：`view: 'summary'` 给一行摘要，`view: 'page'` 渲染完整面板。
+   */
+  interface SlotMap {
+    'plugins.item': {
+      kind: 'list'
+      scope: 'root'
+      owner: {
+        readonly view: 'summary' | 'page'
+        readonly form?: unknown
+      }
+    }
+    /**
+     * 左侧栏的全局面板入口（DSH 0.3.0-rc.2 的 `sidebar.panellist` 契约）。
+     * 本插件的 node_modules 没有安装 @deepseek-ai/dsh-client-ui-sidebar，
+     * 这里只声明本插件用到的 owner 面：图标尺寸与选中态。
+     */
+    'sidebar.panellist': {
+      kind: 'list'
+      scope: 'root'
+      owner: {
+        readonly size: number
+        readonly active: boolean
+      }
+    }
+    /**
+     * 左侧栏入口对应的主面板（`main` 的 keyed 槽，key 与 sidebar.panellist.id 相同）。
+     * 同样缺少 @deepseek-ai/dsh-client-ui-layout 的类型包，这里只声明用到的形状。
+     */
+    'main': {
+      kind: 'keyed'
+      scope: 'root'
+    }
   }
 }
 
@@ -42,7 +82,7 @@ interface ClientContext {
     getLocale(): { active: string }
     subscribe(listener: () => void): () => void
     register(namespace: string, dictionaries: Record<'zh' | 'en', Record<string, string>>): () => void
-    bind(namespace: string): (key: 'nav') => string
+    bind(namespace: string): (key: 'nav' | 'summary') => string
   }
 }
 
@@ -53,8 +93,14 @@ interface Injected {
 
 type Tab = 'active' | 'archived' | 'trash'
 
-const zh = { nav: '会话保险库' }
-const en = { nav: 'Session Vault' }
+const zh = {
+  nav: '会话保险库',
+  summary: '归档恢复、无限制回收站、批量操作与永久清除会话记录',
+}
+const en = {
+  nav: 'Session Vault',
+  summary: 'Archive and restore sessions, unlimited trash, batch actions, and permanent session-record cleanup',
+}
 
 const STYLE = `
 .dsv-root { display:flex; flex-direction:column; gap:16px; min-width:0; color:var(--dsw-alias-label-primary,#111827); }
@@ -88,7 +134,11 @@ const STYLE = `
 .dsv-empty { padding:40px 20px; text-align:center; color:var(--dsw-alias-label-tertiary,#98a2b3); font-size:12px; }
 .dsv-footer { position:sticky; bottom:0; z-index:3; display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:11px 12px; border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.16)); border-radius:14px; background:var(--dsw-alias-bg-base,rgba(255,255,255,.88)); backdrop-filter:blur(12px); box-shadow:0 6px 22px rgba(16,24,40,.10); }
 .dsv-spacer { flex:1; }
+.dsv-page { box-sizing:border-box; height:100%; overflow-x:hidden; overflow-y:auto; overscroll-behavior:contain; padding:calc(28px + var(--dsh-frame-top-clearance,0px)) clamp(20px,4vw,48px) 40px; }
+.dsv-page-inner { width:100%; min-width:0; max-width:960px; margin:0 auto; }
+.dsv-page .dsv-footer { bottom:12px; }
 @media (max-width:760px) { .dsv-hero { grid-template-columns:1fr; } .dsv-stats { justify-content:stretch; } .dsv-stat { flex:1; min-width:0; } .dsv-row { grid-template-columns:26px minmax(0,1fr); } .dsv-row-side { grid-column:2; justify-content:flex-start; } }
+@media (max-width:760px) { .dsv-page { padding-inline:16px; } }
 @media (prefers-reduced-motion:reduce) { .dsv-root * { scroll-behavior:auto!important; transition:none!important; } }
 `
 
@@ -309,6 +359,30 @@ function SessionVault({ sessions, workspaces }: Injected): ReactElement {
   </div>
 }
 
+interface SessionVaultSettingsItemProps extends Injected {
+  view?: 'summary' | 'page'
+  t: (key: 'nav' | 'summary') => string
+}
+
+function SessionVaultSettingsItem({ view, sessions, workspaces, t }: SessionVaultSettingsItemProps): ReactElement | string {
+  if (view === 'summary') return t('summary')
+  return <SessionVault sessions={sessions} workspaces={workspaces} />
+}
+
+/** 左侧栏入口打开的主面板：同一份会话保险库内容，放进带最大宽度和滚动的主区域。 */
+function SessionVaultPage({ sessions, workspaces }: Injected): ReactElement {
+  return <div className="dsv-page">
+    <div className="dsv-page-inner">
+      <SessionVault sessions={sessions} workspaces={workspaces} />
+    </div>
+  </div>
+}
+
+/** 左侧栏入口图标；按钮、标签和选中态由 sidebar 的 panel list 负责。 */
+function SessionVaultPanelIcon({ size }: PropsRuntime<'sidebar.panellist'>): ReactElement {
+  return <IconArchiveOutlineRegular size={size} />
+}
+
 export function apply(ctx: ClientContext): void {
   const oldStyle = document.getElementById(STYLE_ID)
   oldStyle?.remove()
@@ -334,6 +408,30 @@ export function apply(ctx: ClientContext): void {
     }, SessionVault)
     return dispose
   })
+
+  // 插件 → 内置插件配置 → 会话保险库（旧入口 settings.section 保留）
+  ctx.slots.inject('plugins.item', () => ctx.slots.register({
+    name: 'plugins.item',
+    id: 'dsh-session-vault',
+    order: 66,
+    label: () => t('nav'),
+    locale: NS,
+    inject: () => ({ sessions, workspaces, t }),
+  }, SessionVaultSettingsItem))
+
+  // 左侧栏「会话保险库」入口 → 主面板（key 与入口 id 相同）。
+  ctx.slots.inject('main', () => ctx.slots.register({
+    name: 'main',
+    key: PANEL_ID,
+    inject: () => ({ sessions, workspaces }),
+  }, SessionVaultPage))
+
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+    name: 'sidebar.panellist',
+    id: PANEL_ID,
+    order: 22,
+    label: () => t('nav'),
+  }, SessionVaultPanelIcon))
 }
 
 export default { name, inject, apply }

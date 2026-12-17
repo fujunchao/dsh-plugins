@@ -59,6 +59,7 @@ window.__ModuleLoader__.load({
     /** 补丁三态（加上客户端自己的「待重启」）到徽标文案 / 颜色的映射。 */
     const PATCH_LABEL = {
       patched: "patchPatched",
+      native: "patchNative",
       missing: "patchMissing",
       unsupported: "patchUnsupported",
       error: "patchError",
@@ -66,6 +67,7 @@ window.__ModuleLoader__.load({
     };
     const PATCH_TAG = {
       patched: "good",
+      native: "good",
       missing: "bad",
       unsupported: "warn",
       error: "bad",
@@ -233,6 +235,7 @@ window.__ModuleLoader__.load({
 
       patchTitle: "宿主补丁状态",
       patchPatched: "在位",
+      patchNative: "宿主原生支持",
       patchMissing: "被升级冲掉",
       patchUnsupported: "结构不识别",
       patchError: "读取失败",
@@ -415,6 +418,7 @@ window.__ModuleLoader__.load({
 
       patchTitle: "Host patch state",
       patchPatched: "in place",
+      patchNative: "native support",
       patchMissing: "wiped by an upgrade",
       patchUnsupported: "unrecognised structure",
       patchError: "cannot read",
@@ -818,7 +822,7 @@ window.__ModuleLoader__.load({
           if (provider.api === gemini.api && geminiAcceptedLevels(gemini).indexOf(row.level) === -1) {
             pushOnce(errors, t("errGeminiLevel").replace("{levels}", gemini.levels.join(" / ")));
           }
-          if (provider.api === gemini.api && row.level === "xhigh" && patchState !== "patched") pushOnce(warnings, t("xhighWarn"));
+          if (provider.api === gemini.api && row.level === "xhigh" && patchState !== "patched" && patchState !== "native") pushOnce(warnings, t("xhighWarn"));
         }
         if (nonOff === 0) pushOnce(errors, t("errNonOff"));
       }
@@ -2462,6 +2466,8 @@ window.__ModuleLoader__.load({
       const labelKey = PATCH_LABEL[kind] ?? "patchError";
       const tag = h(Tag, { kind: PATCH_TAG[kind] ?? "warn" }, t(labelKey));
       const command = typeof current.command === "string" ? current.command : "";
+      // 宿主原生支持 xhigh（0.3.0-rc.2 / pi-ai 1.9.0）：没有可执行的补丁动作，不显示 apply/rollback。
+      const native = pending !== true && current.state === "native";
 
       // 宿主进程里写 app.asar 在 Windows 上几乎必然失败（rename EPERM / 挂载只读），
       // 所以「给命令 + 能复制」才是这一块真正可用的动作：按钮留着给能直接写的部署形态，命令永远在。
@@ -2514,23 +2520,25 @@ window.__ModuleLoader__.load({
                 h(Button, { onClick: () => { void copy(); } }, copied ? t("copied") : t("copyCommand")),
               ),
             ),
-        h(
-          "div",
-          { className: "mt-actions" },
-          h(Button, {
-            primary: true,
-            disabled: busy !== null,
-            onClick: () => {
-              void run("/patch/apply", t("patchConfirmApply"));
-            },
-          }, busy === "/patch/apply" ? t("working") : t("patchApply")),
-          h(Button, {
-            disabled: busy !== null,
-            onClick: () => {
-              void run("/patch/rollback", t("patchConfirmRollback"));
-            },
-          }, busy === "/patch/rollback" ? t("working") : t("patchRollback")),
-        ),
+        native
+          ? null
+          : h(
+              "div",
+              { className: "mt-actions" },
+              h(Button, {
+                primary: true,
+                disabled: busy !== null,
+                onClick: () => {
+                  void run("/patch/apply", t("patchConfirmApply"));
+                },
+              }, busy === "/patch/apply" ? t("working") : t("patchApply")),
+              h(Button, {
+                disabled: busy !== null,
+                onClick: () => {
+                  void run("/patch/rollback", t("patchConfirmRollback"));
+                },
+              }, busy === "/patch/rollback" ? t("working") : t("patchRollback")),
+            ),
         pending === true ? h("p", { className: "mt-hint" }, t("patchRestart")) : null,
         notice === null ? null : h(Msg, { kind: notice.kind }, notice.text),
         notice === null || notice.fallback !== true ? null : h("p", { className: "mt-hint" }, t("patchFallback")),
@@ -2732,6 +2740,25 @@ window.__ModuleLoader__.load({
             ),
           ),
         "model-tuning: plugins row config",
+      );
+      // 同时挂进「插件 → 内置插件配置」分组：点卡片直接进完整配置页。
+      // item id 与 row id 相同，插件页的 rowIcons 才能按 id 取到图标。
+      ctx.effect(
+        () =>
+          ctx.slots.inject("plugins.item", () =>
+            ctx.slots.register(
+              {
+                name: "plugins.item",
+                id: "model-tuning",
+                order: 62,
+                label: () => t("title"),
+                locale: NS,
+                inject: () => ({ t }),
+              },
+              ModelTuningCard,
+            ),
+          ),
+        "model-tuning: plugins item config",
       );
     }
 

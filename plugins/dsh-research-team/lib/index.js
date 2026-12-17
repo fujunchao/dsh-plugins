@@ -417,9 +417,13 @@ export function apply(ctx, config) {
                 const field = (label, items) => Array.isArray(items) && items.length > 0
                     ? `${label}\n${items.map((item) => `- ${String(item)}`).join('\n')}`
                     : '';
-                const structured = v.structured !== null && typeof v.structured === 'object' ? v.structured : void 0;
+                const structured = v.structured !== null && typeof v.structured === 'object' ? v.structured : undefined;
                 const detail = structured
-                    ? [field('必改', structured.must_fix), field('建议', structured.suggestions), field('延续到后续章节', structured.carry_over)].filter(Boolean).join('\n\n')
+                    ? [
+                        field('必改', structured.must_fix),
+                        field('建议', structured.suggestions),
+                        field('延续到后续章节', structured.carry_over),
+                    ].filter(Boolean).join('\n\n')
                     : '';
                 const body = detail !== '' ? detail : typeof v.text === 'string' ? v.text.trim() : '';
                 return [{ type: 'text', text: body ? `${status}\n\n${body}` : status }];
@@ -534,7 +538,7 @@ export function apply(ctx, config) {
                 }
                 progress(`✅ ${spec.label} 完成${verdict ? `（${verdict}）` : ''}`);
                 status.finishRun(run, {});
-                return { ok: true, action, member: spec.label, text: r.text, verdict: verdict ?? '', ...(r.structured === void 0 ? {} : { structured: r.structured }), error: '' };
+                return { ok: true, action, member: spec.label, text: r.text, verdict: verdict ?? '', ...(r.structured === undefined ? {} : { structured: r.structured }), error: '' };
             }
             catch (e) {
                 const msg = e instanceof Error ? e.message : String(e);

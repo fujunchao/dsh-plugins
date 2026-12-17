@@ -41,6 +41,17 @@ export const EDITS = [
 
 const PATCH_MARK = 'XHIGH: "XHIGH"';
 
+/**
+ * 0.3.0-rc.2 / pi-ai 1.9.0 起 Google 路由原生支持 xhigh：等级表引用
+ * `GoogleSdkThinkingLevel.XHIGH`（@google/genai 已提供该枚举），两个 switch 也自带
+ * xhigh。此时不需要、也不应该再打补丁。
+ */
+export function hasNativeXhigh(source) {
+  if (!/XHIGH[ \t]*:[ \t]*GoogleSdkThinkingLevel\.XHIGH\b/.test(source)) return false;
+  if (!/return[ \t]+["']XHIGH["']/.test(source)) return false;
+  return (source.match(/case[ \t]+["']xhigh["'][ \t]*:/g) ?? []).length >= 2;
+}
+
 /** 记住宿主 resources 路径的状态文件（纯 Node 的 CLI 靠它找到 Electron 的安装）。 */
 export function stateFilePath() {
   return join(homedir(), ".dsh", "clean-route-state.json");
@@ -136,8 +147,9 @@ function countOccurrences(haystack, needle) {
   return count;
 }
 
-/** 计算补丁后的源码；已打过或锚点漂移时抛错，且不产生任何写入。 */
+/** 计算补丁后的源码；已打过、宿主原生支持或锚点漂移时停手，且不产生任何写入。 */
 export function patchSource(source) {
+  if (hasNativeXhigh(source)) return { source, changed: false, applied: [] };
   if (source.includes(PATCH_MARK)) return { source, changed: false, applied: [] };
   let next = source;
   const applied = [];
@@ -166,6 +178,7 @@ export function inspect({ resourcesPath, override } = {}) {
   } catch (error) {
     return { resources: located.path, via: located.via, form, archiveMounted: form === "mounted", exists: false, patched: false, anchors: [], error: error.message, command: applyCommand() };
   }
+  const native = hasNativeXhigh(source);
   return {
     resources: located.path,
     via: located.via,
@@ -173,7 +186,8 @@ export function inspect({ resourcesPath, override } = {}) {
     archiveMounted: form === "mounted",
     command: applyCommand(),
     exists: true,
-    patched: source.includes(PATCH_MARK),
+    native,
+    patched: native || source.includes(PATCH_MARK),
     anchors: EDITS.map((edit) => ({ label: edit.label, matches: countOccurrences(source, edit.from), patchedMatches: countOccurrences(source, edit.to) })),
     error: null,
   };

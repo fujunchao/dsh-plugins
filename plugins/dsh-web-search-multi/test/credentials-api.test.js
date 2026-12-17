@@ -179,7 +179,7 @@ function snapshot(value) {
 }
 
 function mountSettingsCard(plugin, react, { remote, snap }) {
-  let registered;
+  const registrations = [];
   const scope = snap ?? snapshot({});
   const ctx = {
     effect(callback) { callback(); },
@@ -197,13 +197,20 @@ function mountSettingsCard(plugin, react, { remote, snap }) {
     remote,
     slots: {
       inject(name, callback) {
-        assert.equal(name, "settings.section");
+        assert.ok(
+          name === "settings.section" || name === "plugins.item",
+          `unexpected slot: ${name}`,
+        );
         callback();
       },
-      register(options, component) { registered = { options, component }; return () => {}; },
+      register(options, component) { registrations.push({ options, component }); return () => {}; },
     },
   };
   plugin.apply(ctx);
+  assert.equal(registrations.length, 2, "应同时注册 settings.section 与 plugins.item");
+  // 设置页测试渲染的是 settings.section 的那个注册（plugins.item 的卡片是另一层入口）。
+  const registered = registrations.find((entry) => entry.options.name === "settings.section");
+  assert.ok(registered, "应注册 settings.section 设置页");
   const injected = registered.options.inject();
   assert.ok(!("api" in injected), "page must not receive a connection api handle");
   assert.ok(typeof injected.credentials === "object", "page must receive the remote credentials namespace");

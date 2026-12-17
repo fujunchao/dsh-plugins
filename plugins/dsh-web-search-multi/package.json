@@ -1,6 +1,6 @@
 {
   "name": "dsh-web-search-multi",
-  "version": "0.3.3",
+  "version": "0.3.5",
   "type": "module",
   "description": "Multi-backend web search provider for DeepSeekRuntime (Tavily, Grok/xAI, OpenAI, Gemini)",
   "keywords": [
@@ -25,7 +25,7 @@
   "license": "MIT",
   "engines": {
     "node": ">=20",
-    "dsh": ">=0.2.2-rc.3 <0.3.0-0"
+    "dsh": "^0.3.0-rc.3"
   },
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -56,12 +56,12 @@
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
-    "@deepseek-ai/dsh-credentials": "^0.1.7-rc.2",
-    "@deepseek-ai/dsh-launch-environment": "^0.1.7-rc.2",
-    "@deepseek-ai/dsh-llm": "^0.1.7-rc.2",
-    "@deepseek-ai/dsh-settings": "^0.1.7-rc.2",
-    "@deepseek-ai/dsh-web": "^0.1.7-rc.2",
-    "@deepseek-ai/schemastery": "~3.18.4"
+    "@deepseek-ai/schemastery": "~3.20.0",
+    "@deepseek-ai/dsh-web": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-settings": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-launch-environment": "0.3.0-rc.3"
   },
   "dsh": {
     "bundle": {
@@ -76,6 +76,7 @@
         "@deepseek-ai/dsh-client-connection",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
         "@deepseek-ai/dsh-api-remotes"
       ],
       "platform": "web"

@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 		});
 		let react = require("react");
 		let react_jsx_runtime = require("react/jsx-runtime");
-		//#region src/client/index.tsx
+		// src/client/index.tsx
 		const name = "@dsh-external/dsh-research-team/client";
 		const inject = ["slots"];
 		const STYLE_ID = "dsh-research-team-style";
@@ -153,7 +153,10 @@ window.__ModuleLoader__.load({
 						const controller = new AbortController();
 						const t = window.setTimeout(() => controller.abort(), 5e3);
 						try {
-							const res = await fetch(STATUS_API, { signal: controller.signal });
+							const res = await fetch(STATUS_API, {
+								signal: controller.signal,
+								credentials: "same-origin"
+							});
 							if (!res.ok) throw new Error(`HTTP ${res.status}`);
 							const body = await res.json();
 							if (!alive) return;
@@ -313,6 +316,11 @@ window.__ModuleLoader__.load({
 				]
 			});
 		}
+		/** 「内置插件配置」卡片：summary 只回一行摘要，page 复用现有 Panel。 */
+		function PanelItem(props) {
+			if (props.view === "summary") return "主理人 + 6 位专家，三档模式，产出带引用的深度研究报告";
+			return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Panel, {});
+		}
 		function apply(ctx) {
 			document.getElementById(STYLE_ID)?.remove();
 			const style = document.createElement("style");
@@ -326,6 +334,12 @@ window.__ModuleLoader__.load({
 				order: 63,
 				label: () => "深度研究团队"
 			}, Panel)), "@dsh-external/dsh-research-team: panel");
+			ctx.effect(() => ctx.slots.inject("plugins.item", () => ctx.slots.register({
+				name: "plugins.item",
+				id: "@dsh-external/dsh-research-team",
+				order: 67,
+				label: "深度研究团队"
+			}, PanelItem)), "@dsh-external/dsh-research-team: item");
 		}
 		var client_default = {
 			name,
@@ -386,7 +400,6 @@ window.__ModuleLoader__.load({
 .drt-log { margin:0; padding:10px; max-height:220px; overflow:auto; border-radius:8px; background:rgba(127,127,127,.07); font-size:11px; line-height:1.7; white-space:pre-wrap; word-break:break-all; }
 @media (prefers-reduced-motion:reduce) { .drt-root * { transition:none!important; animation:none!important; } }
 `;
-		//#endregion
 		exports.apply = apply;
 		exports.default = client_default;
 		exports.inject = inject;

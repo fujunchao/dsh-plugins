@@ -169,7 +169,9 @@ function Monitor(): ReactElement {
         const controller = new AbortController()
         const t = window.setTimeout(() => controller.abort(), 5000)
         try {
-          const res = await fetch(STATUS_API, { signal: controller.signal })
+          // Host webServer routes default to auth: 'required' (0.3.0-rc.2+).
+          // same-origin carries the DSH Web GUI session cookie with this GET.
+          const res = await fetch(STATUS_API, { signal: controller.signal, credentials: 'same-origin' })
           if (!res.ok) throw new Error(`HTTP ${res.status}`)
           const body = (await res.json()) as { ok: boolean; value: StatusSnapshot }
           if (!alive) return
@@ -259,6 +261,16 @@ function Panel(): ReactElement {
   )
 }
 
+interface PanelItemProps {
+  view?: 'summary' | 'page'
+}
+
+/** 「内置插件配置」卡片：summary 只回一行摘要，page 复用现有 Panel。 */
+function PanelItem(props: PanelItemProps): ReactElement | string {
+  if (props.view === 'summary') return '主理人 + 6 位专家，三档模式，产出带引用的深度研究报告'
+  return <Panel />
+}
+
 export function apply(ctx: ClientContext): void {
   const old = document.getElementById(STYLE_ID)
   old?.remove()
@@ -276,6 +288,14 @@ export function apply(ctx: ClientContext): void {
       label: () => '深度研究团队',
     }, Panel),
   ), '@dsh-external/dsh-research-team: panel')
+
+  // 插件 → 内置插件配置 → 深度研究团队（旧入口 settings.section 保留）
+  ctx.effect(() => ctx.slots.inject('plugins.item', () => ctx.slots.register({
+    name: 'plugins.item',
+    id: '@dsh-external/dsh-research-team',
+    order: 67,
+    label: '深度研究团队',
+  }, PanelItem)), '@dsh-external/dsh-research-team: item')
 }
 
 export default { name, inject, apply }

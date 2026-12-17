@@ -2,7 +2,7 @@
 
 [中文](README.md) · [English](README.en.md)
 
-An open-source session-management plugin for **DeepSeek Harness (DSH) `>=0.2.2-rc.3 <0.3.0-0`**. It brings active sessions, archived sessions, and a recoverable trash area into one settings page without registering model tools, changing Router presets, or injecting into the page DOM.
+An open-source session-management plugin for **DeepSeek Harness (DSH) `^0.3.0-rc.3`**. It brings active sessions, archived sessions, and a recoverable trash area into one settings page without registering model tools, changing Router presets, or injecting into the page DOM.
 
 > **Default language: Chinese**　[切换到中文](README.md)
 
@@ -22,7 +22,7 @@ An open-source session-management plugin for **DeepSeek Harness (DSH) `>=0.2.2-r
 
 ### 1. One place for three session states
 
-The plugin adds **Settings → Session Vault** with three tabs:
+The plugin adds **Sidebar → Session Vault** (also reachable from **Settings → Session Vault**) with three tabs:
 
 - **Active**: sessions that are not archived;
 - **Archived**: sessions hidden from the normal view but still retained;
@@ -76,13 +76,13 @@ Live sessions are also retained: absence from disk alone does not prove that a s
 
 | Component | Requirement |
 | --- | --- |
-| DSH | `>=0.2.2-rc.3 <0.3.0-0` (see `engines.dsh` in `package.json`) |
+| DSH | `^0.3.0-rc.3` (see `engines.dsh` in `package.json`) |
 | Node.js | `22.19+` or `24+` |
 | Profile | `web` |
 | Storage | DSH Web's default JSON storage/domain composition |
 | Persistence | A `sessionPersistence` provider that exposes an independent record path |
 
-Unarchive relies on the `workspaceRegistry.requireState()` / `setState()` primitives introduced in rc.7, so older DSH releases are not supported. With a custom persistence backend that cannot locate an independent session directory, the plugin rejects the operation instead of guessing a path or deleting unknown files.
+Archive and unarchive use the public `workspaceRegistry.archiveSession()` / `unarchiveSession()` API; live-session eviction understands both the 0.2.x `announcing` flag and the 0.3.0 `announcement` state. With a custom persistence backend that cannot locate an independent session directory, the plugin rejects the operation instead of guessing a path or deleting unknown files.
 
 ## Installation
 
@@ -110,13 +110,13 @@ The list should contain:
 dsh-session-vault
 ```
 
-Then open **Settings → Session Vault**. This is a normal DSH Host/Client plugin and is **not managed by `dsh-super-injector`**. Therefore, “0 injected plugins” in the Super Injector page is expected and does not mean the plugin failed to load.
+Then open **Sidebar → Session Vault** (or **Settings → Session Vault**). This is a normal DSH Host/Client plugin and is **not managed by `dsh-super-injector`**. Therefore, “0 injected plugins” in the Super Injector page is expected and does not mean the plugin failed to load.
 
 ## Usage
 
 ### Archive a session
 
-1. Open **Settings → Session Vault → Active**;
+1. Open **Sidebar → Session Vault → Active** (or **Settings → Session Vault → Active**);
 2. Select one or more sessions;
 3. Click **Archive**.
 
@@ -179,7 +179,7 @@ The internal API prefix is `/dsh-session-vault/api`:
 - `GET /snapshot`: read the session and trash snapshot;
 - `POST /batch`: execute a batch action with `{ "action": "...", "sessionIds": [...] }`.
 
-These are not public APIs. The plugin validates the remote address, `Host`, `Origin`, and Fetch Metadata and accepts only same-origin loopback requests. Do not expose the DSH Web port to the public Internet or an untrusted LAN; this API does not provide account authentication.
+These are not public APIs. The plugin validates the remote address, `Host`, `Origin`, and Fetch Metadata and accepts only same-origin loopback requests. Since DSH 0.3.0, routes registered through `webServer.register` require host authentication by default (`auth: 'required'`), and this plugin keeps that default: a same-origin `fetch` from the DSH Web page carries the login cookie automatically, while a curl/script call to `/dsh-session-vault/api` needs the DSH login cookie or the host rejects it with 401/403/503 before the plugin handler runs. Do not expose the DSH Web port to the public Internet or an untrusted LAN.
 
 ## Troubleshooting
 
@@ -245,7 +245,7 @@ Source layout:
 
 ```text
 src/index.ts       Host plugin, API, and filesystem transactions
-src/client.tsx     Settings UI
+src/client.tsx     Management UI (sidebar panel + settings page + plugin card)
 src/core.ts        Path, session-ID, and request-boundary validation
 src/contract.ts    Shared Host/Client types
 tests/             Unit and bundle smoke tests
@@ -259,7 +259,7 @@ Run the build after changing the TypeScript sources. DSH loads the built `lib/` 
 The plugin has two standard entry points:
 
 - **Host**: injects `webServer`, `sessionPersistence`, `sessions`, `workspaceRegistry`, `agents`, and `storageDomain` for the API, live-session release, and safe session-directory operations;
-- **Client**: injects DSH slots, locale, sessions, and workspaces, and registers exactly one `settings.section`.
+- **Client**: injects DSH slots, locale, sessions, and workspaces, and registers `sidebar.panellist` + `main` (Sidebar → Session Vault) and `settings.section` (Settings → Session Vault), both opening the same page.
 
 There is no model-tool entry point and no Super Injector-specific entry point.
 

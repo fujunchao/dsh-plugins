@@ -119,3 +119,13 @@ test('notification tags are short hashes, never the raw session id', () => {
 test('notifications stay interactive so a click is delivered', () => {
   assert.match(clientSource, /new Notification\(title, \{ body, tag, requireInteraction: true \}\)/u)
 })
+
+test('the client waits for configForms before registering its settings card', () => {
+  assert.match(clientSource, /exports\.inject\s*=\s*\[[^\]]*'configForms'/u)
+})
+
+test('the client injects every nested session service it reads', () => {
+  assert.match(clientSource, /exports\.inject\s*=\s*\[[^\]]*'uiSession'/u)
+  assert.match(clientSource, /exports\.inject\s*=\s*\[[^\]]*'uiSession\.sessionStatus'/u)
+  assert.match(clientSource, /exports\.inject\s*=\s*\[[^\]]*'uiWorkspace'/u)
+})

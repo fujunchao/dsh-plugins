@@ -132,6 +132,8 @@ export function createRoutes({ ctx, store, tuner }) {
    * 因此把「可执行的命令」随状态一起下发，界面才能给出动作而不是一句"失败"。
    */
   const withCommand = (patch) => {
+    // 宿主原生支持 xhigh 时没有可执行的补丁动作：不给命令，界面也不显示 apply/rollback。
+    if (patch.state === 'native') return { ...patch, command: null }
     const script = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'xhigh.mjs')
     const verb = patch.state === 'patched' ? 'rollback' : 'apply'
     return { ...patch, command: `node "${script}" ${verb}` }
@@ -381,7 +383,7 @@ export function createRoutes({ ctx, store, tuner }) {
           sendJson(res, 500, { ok: false, error: { code: result.code ?? 'failed', message: result.message ?? result.detail ?? '打补丁失败' } })
           return
         }
-        sendJson(res, 200, { ok: true, patch: withCommand(await patcher.status()), requiresRestart: true })
+        sendJson(res, 200, { ok: true, patch: withCommand(await patcher.status()), requiresRestart: result.changed === true })
         return
       }
       if (suffix === '/patch/rollback' && req.method === 'POST') {
@@ -390,7 +392,7 @@ export function createRoutes({ ctx, store, tuner }) {
           sendJson(res, 500, { ok: false, error: { code: result.code ?? 'failed', message: result.message ?? result.detail ?? '回滚失败' } })
           return
         }
-        sendJson(res, 200, { ok: true, patch: withCommand(await patcher.status()), requiresRestart: true })
+        sendJson(res, 200, { ok: true, patch: withCommand(await patcher.status()), requiresRestart: result.changed === true })
         return
       }
       sendJson(res, 404, { ok: false, error: { code: 'not-found', message: `未知端点：${suffix}` } })

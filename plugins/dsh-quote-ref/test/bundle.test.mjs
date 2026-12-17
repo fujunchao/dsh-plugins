@@ -332,6 +332,22 @@ test("a busy composer reports busy instead of a generic failure", () => {
   const injected = record.slots[0].options.inject("session-1");
   assert.equal(injected.insertQuote({ text: "x" }), "busy");
 });
+test("a sending composer reports busy instead of a generic failure", () => {
+  const shell = makeShell({ insertReference: undefined, snapshot: { draft: "draft", draftRev: 3, phase: "sending", occurrences: [] } });
+  shell.actions.insertText = () => false;
+  const { ctx, record } = makeCtx({ conversation: { input: { shell() { return shell; } } } });
+  bundleExports.apply(ctx, undefined);
+  const injected = record.slots[0].options.inject("session-1");
+  assert.equal(injected.insertQuote({ text: "x" }), "busy");
+});
+test("a plain composer with a refused insertion still reports a generic failure", () => {
+  const shell = makeShell({ insertReference: undefined, snapshot: { draft: "draft", draftRev: 3, phase: "plain", occurrences: [] } });
+  shell.actions.insertText = () => false;
+  const { ctx, record } = makeCtx({ conversation: { input: { shell() { return shell; } } } });
+  bundleExports.apply(ctx, undefined);
+  const injected = record.slots[0].options.inject("session-1");
+  assert.equal(injected.insertQuote({ text: "x" }), "failed");
+});
 test("readSelection ignores a transcript owned by another session", () => {
   const dom = fakeDom({ text: "子智能体的对话", session: "session-2" });
   assert.equal(api.readSelection(dom.win, dom.doc, "session-1"), null);
@@ -342,4 +358,9 @@ test("locale dictionaries stay key-compatible", () => {
   const zhKeys = Object.keys(api.zh).sort();
   const enKeys = Object.keys(api.en).sort();
   assert.deepEqual(enKeys, zhKeys);
+});
+test("manifest declares the 0.3.0-rc.3 compatibility line", () => {
+  const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(pkg.version, "0.1.2");
+  assert.equal(pkg.engines.dsh, "^0.3.0-rc.3");
 });

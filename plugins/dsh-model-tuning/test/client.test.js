@@ -2,7 +2,7 @@
  * 客户端半的**接线**测试（不渲染真实 DOM）：
  *   - 模块 id 与 factory 形态（浏览器侧的 __ModuleLoader__ 协议）；
  *   - 导出的 NS / inject / apply；
- *   - apply 是否在 plugins.row.config 上注册了正确的 key；
+ *   - apply 是否在 plugins.row.config 上注册了正确的 key，并额外注册 plugins.item 卡片；
  *   - `/state` 信封 → 插件状态这层解析（曾经把信封当插件状态，导致开关"勾了又变回没勾"）。
  *
  * 页面渲染的细节仍由 client.js 自己的空壳渲染覆盖；这里守住"装得上"和"数据没接错层"两层。
@@ -131,7 +131,7 @@ function flatten(node, out = []) {
   return out
 }
 
-test('client.js 按 __ModuleLoader__ 协议注册，并在插件页行配置槽挂上自己', async () => {
+test('client.js 按 __ModuleLoader__ 协议注册，并在插件页行配置槽与「内置插件配置」卡片位挂上自己', async () => {
   const entry = await loadEntry()
   assert.equal(entry.id, 'dsh-model-tuning')
   assert.equal(typeof entry.factory, 'function')
@@ -146,13 +146,27 @@ test('client.js 按 __ModuleLoader__ 协议注册，并在插件页行配置槽�
   assert.equal(typeof localeCalls[0].dictionaries.zh.summary, 'string')
   assert.equal(typeof localeCalls[0].dictionaries.en.summary, 'string')
 
-  const injection = slotCalls.find((call) => call.kind === 'inject')
-  assert.equal(injection.slotName, 'plugins.row.config')
-  const registration = slotCalls.find((call) => call.kind === 'register')
-  assert.equal(registration.registration.name, 'plugins.row.config')
-  assert.equal(registration.registration.key, 'dsh-model-tuning#model-tuning')
-  assert.equal(registration.registration.locale, 'model-tuning')
-  assert.equal(typeof registration.component, 'function')
+  const injections = slotCalls.filter((call) => call.kind === 'inject').map((call) => call.slotName)
+  assert.deepEqual(injections, ['plugins.row.config', 'plugins.item'], '旧的行配置入口保留，同时进「内置插件配置」分组')
+
+  const registrations = slotCalls.filter((call) => call.kind === 'register')
+  assert.equal(registrations.length, 2)
+
+  const rowRegistration = registrations.find((call) => call.registration.name === 'plugins.row.config')
+  assert.ok(rowRegistration !== undefined, '应保留 plugins.row.config')
+  assert.equal(rowRegistration.registration.key, 'dsh-model-tuning#model-tuning')
+  assert.equal(rowRegistration.registration.locale, 'model-tuning')
+  assert.equal(typeof rowRegistration.component, 'function')
+
+  const itemRegistration = registrations.find((call) => call.registration.name === 'plugins.item')
+  assert.ok(itemRegistration !== undefined, '应额外注册 plugins.item')
+  assert.equal(itemRegistration.registration.id, 'model-tuning', 'item id 必须等于 row id（rowIcons 按 id 取图标）')
+  assert.equal(itemRegistration.registration.order, 62)
+  assert.equal(itemRegistration.registration.locale, 'model-tuning')
+  assert.equal(itemRegistration.registration.label(), 'title', 'label 走 t("title")')
+  assert.equal(itemRegistration.registration.inject().t('title'), 'title', 'inject 要把 t 传给卡片')
+  assert.equal(typeof itemRegistration.component, 'function')
+  assert.equal(itemRegistration.component, rowRegistration.component, '两个入口复用同一个 ModelTuningCard')
 
   // 两份字典必须键对齐：少一个键在界面上就是直接显示键名（或被吞掉），页面上很难发现。
   const zhKeys = Object.keys(localeCalls[0].dictionaries.zh).sort()
@@ -171,6 +185,21 @@ test('空壳渲染：state 还没回来时页面与摘要都能出壳，不抛�
   assert.equal(card.type(card.props).type, 'div')
 
   const summary = registration.component({ view: 'summary', t: translate })
+  assert.equal(summary.type(summary.props), 'summaryLoading')
+})
+
+test('plugins.item 卡片位复用 ModelTuningCard：summary 出摘要，page 出完整页面', async () => {
+  const entry = await loadEntry()
+  const { slotCalls } = install(entry, reactStub())
+  const item = slotCalls.find((call) => call.kind === 'register' && call.registration.name === 'plugins.item')
+  assert.ok(item !== undefined, '应有 plugins.item 注册')
+  const translate = (key) => key
+
+  const card = item.component({ view: 'page', t: translate })
+  assert.equal(typeof card.type, 'function', 'page 视图应是页面组件本身')
+  assert.equal(card.type(card.props).type, 'div')
+
+  const summary = item.component({ view: 'summary', t: translate })
   assert.equal(summary.type(summary.props), 'summaryLoading')
 })
 

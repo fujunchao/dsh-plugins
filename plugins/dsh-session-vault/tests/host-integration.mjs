@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -13,11 +13,13 @@ import test from 'node:test'
 const pluginRoot = process.env.DSH_TEST_PLUGIN_ROOT ?? fileURLToPath(new URL('..', import.meta.url))
 const requireHost = createRequire(join(process.env.DSH_TEST_HOST_ROOT ?? pluginRoot, 'package.json'))
 const { Context } = await import(pathToFileURL(requireHost.resolve('@deepseek-ai/cordis')).href)
-const { SessionStore } = await import(pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-session')).href)
-// 指定宿主目录时额外使用真实会话查询，验证新版 DSH 的内存/持久化合并行为。
-const SessionQueryEngine = process.env.DSH_TEST_HOST_ROOT
-  ? (await import(pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-session-query')).href)).SessionQueryEngine
-  : undefined
+// 0.3.0：SessionStore 是独立插件包；Session 数据由 PersistedSessionDataService 提供，
+// 持久化用真实的 JSONL 后端，不再伪造 list()/locate()。
+const { SessionStore } = await import(pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-session-store')).href)
+const { default: PersistedSessionDataService } = await import(
+  pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-session-data-persisted')).href)
+const jsonlPersistence = await import(
+  pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-session-persistence-jsonl')).href)
 const host = await import(pathToFileURL(join(pluginRoot, 'lib/index.js')).href)
 
 function deferred() {
@@ -26,7 +28,18 @@ function deferred() {
   return { promise, resolve }
 }
 
-/** 只模拟存储/工作区边界；真实加载兄弟插件，不能用根上下文绕过 inject 检查。 */
+async function hasSessionArtifact(dir) {
+  try {
+    return (await readdir(dir)).some((name) => name.startsWith('session.') && !name.endsWith('.lock'))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 只模拟存储/工作区边界；SessionStore、SessionData、JSONL 持久化用目标版本的真实实现。
+ * 工作区与 storageDomain 仍是 fixture（它们的内部状态由测试直接断言）。
+ */
 async function fixture(t, options = {}) {
   const home = await mkdtemp(join(tmpdir(), 'dsh-vault-integration-'))
   const previousHome = process.env.DSH_HOME
@@ -51,7 +64,6 @@ async function fixture(t, options = {}) {
     else process.env.DSH_HOME = previousHome
   })
   ctx.logger.exporters.set('test', { levels: { default: 3 }, export: (message) => logs.push(message) })
-  ctx.on('session/disposed', (session) => { disposed.push(session.id) })
 
   const ids = options.ids ?? ['session-a']
   const liveIds = options.liveIds ?? ids
@@ -63,12 +75,14 @@ async function fixture(t, options = {}) {
   let state = {
     initialized: true,
     workspaceIds: ['workspace-a'],
-    archivedSessionIds: startInTrash ? [...ids] : [],
+    archivedSessionIds: options.archivedIds ?? [],
   }
   let value = { entries: [] }
-  const records = new Map()
   const cache = new Map()
   const visibilityWindows = []
+  const liveData = new Map()
+  // startInTrash 的 fixture 要先走插件自己的 trash 事务；运行中状态在该准备完成后才生效。
+  let runningIds = startInTrash ? [] : (options.runningIds ?? [])
   let store
   const workspace = {
     title: '测试工作区', sessionIds: [...ids],
@@ -77,13 +91,9 @@ async function fixture(t, options = {}) {
       await options.afterDetach?.(id)
     },
   }
-  const persistence = {
-    async list() {
-      if (options.failList?.()) throw new Error('模拟存储列举失败')
-      return [...records.values()].filter((record) => existsSync(record.artifact)).map((record) =>
-        options.listFormat === 'headers' ? record.header : { header: record.header, revision: 'fixture' })
-    },
-    locate(header) { return { path: records.get(header.id).artifact } },
+  const recordVisibility = () => {
+    visibilityWindows.push(...store.list().map((session) => session.id).filter((id) =>
+      !state.archivedSessionIds.includes(id) && !workspace.sessionIds.includes(id)))
   }
   const domain = {
     global: { get: () => value, async set(next) { value = next } },
@@ -94,19 +104,19 @@ async function fixture(t, options = {}) {
     name: 'fixture-host-services',
     apply(serviceCtx) {
       store = new SessionStore(serviceCtx)
-      serviceCtx.provide('agents', { get: (id) => options.runningIds?.includes(id) ? { status: 'running' } : undefined })
-      serviceCtx.provide('sessionPersistence', persistence)
+      serviceCtx.provide('agents', { get: (id) => runningIds.includes(id) ? { status: 'running' } : undefined })
       serviceCtx.provide('workspaceRegistry', {
         get archivedSessionIds() { return state.archivedSessionIds },
         list: () => [workspace],
-        requireState: () => state,
-        async setState(next) {
-          state = next
-          visibilityWindows.push(...store.list().map((session) => session.id).filter((id) =>
-            !state.archivedSessionIds.includes(id) && !workspace.sessionIds.includes(id)))
-        },
         async archiveSession(id) {
-          state = { ...state, archivedSessionIds: [...new Set([...state.archivedSessionIds, id])] }
+          if (!state.archivedSessionIds.includes(id)) {
+            state = { ...state, archivedSessionIds: [...state.archivedSessionIds, id] }
+          }
+        },
+        async unarchiveSession(id) {
+          if (!state.archivedSessionIds.includes(id)) return
+          state = { ...state, archivedSessionIds: state.archivedSessionIds.filter((candidate) => candidate !== id) }
+          recordVisibility()
         },
       })
       serviceCtx.provide('storageDomain', {
@@ -122,23 +132,40 @@ async function fixture(t, options = {}) {
     },
   })
   await servicesReady.promise
+  // 0.3.0 的真实持久化/数据层：JSONL 后端 + persisted sessionData provider。
+  await ctx.plugin(jsonlPersistence, { root: join(home, 'sessions'), compression: 'none' })
+  await ctx.plugin(PersistedSessionDataService)
+  const coldData = []
   for (const id of ids) {
-    const session = liveIds.includes(id)
-      ? store.create(id, { meta: { cwd: workspacePath } })
-      : store.prepare(id, { meta: { cwd: workspacePath } })
-    const originalPath = join(home, 'sessions/project', id)
-    const trashPath = join(home, 'session-vault/trash', id)
-    records.set(id, { header: session.header, artifact: join(originalPath, 'session.jsonl') })
+    const data = await ctx.sessionData.create(id, { cwd: workspacePath })
+    if (liveIds.includes(id)) {
+      const session = ctx.sessions.prepare(data, { mode: 'create' })
+      await data.flush()
+      ctx.sessions.enter(session)
+      ctx.sessions.announce(session)
+      liveData.set(id, data)
+    } else {
+      // 仅持久化、不进入内存 Store 的冷会话。
+      await data.flush()
+      coldData.push(data)
+    }
     cache.set(id, { rows: { title: { val: `测试 ${id}` } } })
-    const directory = startInTrash ? trashPath : originalPath
-    await mkdir(directory, { recursive: true })
-    await writeFile(join(directory, 'session.jsonl'), '{"fixture":true}\n')
-    if (startInTrash) value.entries.push({
-      sessionId: id, title: `测试 ${id}`, cwd: workspacePath, originalPath, trashPath,
-      deletedAt: Date.now(), sizeBytes: 17, wasArchived: false,
-    })
   }
-  const query = SessionQueryEngine && options.listFormat !== 'headers' ? new SessionQueryEngine(ctx) : undefined
+  // 空会话的 data.flush() 只追加事件，不冲刷 handle；服务级 flush 才会 materialize 空会话。
+  await ctx.sessionPersistence.flush()
+  for (const data of coldData) await data.close()
+  // 与真实 Agent Loop 一致：session 被释放时关闭它持有的数据句柄。
+  ctx.on('session/disposed', (session) => {
+    disposed.push(session.id)
+    const data = liveData.get(session.id)
+    if (data !== undefined) {
+      liveData.delete(session.id)
+      void data.close().catch(() => {})
+    }
+  })
+  if (options.failList?.()) {
+    ctx.sessionPersistence.list = async () => { throw new Error('模拟存储列举失败') }
+  }
   async function loadVault() {
     routeReady = deferred()
     vaultFiber = ctx.plugin(host.default)
@@ -155,6 +182,13 @@ async function fixture(t, options = {}) {
     assert.equal(result.ok, true, JSON.stringify(result))
     return result.value
   }
+  // startInTrash：走插件自己的 trash 事务，把已加载会话移入回收站（更贴近真实状态）。
+  if (startInTrash) {
+    const trashed = await request('batch', { action: 'trash', sessionIds: ids })
+    assert.deepEqual(trashed.failed, [], JSON.stringify(trashed))
+    assert.deepEqual(trashed.succeeded, ids)
+  }
+  runningIds = options.runningIds ?? []
   return {
     home, store, workspace, cache, sourcePath, logs, disposed, visibilityWindows,
     state: () => state,
@@ -163,17 +197,17 @@ async function fixture(t, options = {}) {
     batch: (action, sessionIds = ids) => request('batch', { action, sessionIds }),
     snapshotRequested: () => once(requests, '/dsh-session-vault/api/snapshot'),
     async ungrouped() {
-      const sessionIds = query
-        ? (await query.listSessions()).map((row) => row.header.id)
-        : [...new Set([...store.list().map((session) => session.id),
-          ...(await persistence.list()).map((row) => (row.header ?? row).id)])]
+      const sessionIds = [...new Set([
+        ...store.list().map((session) => session.id),
+        ...(await ctx.sessionPersistence.list()).map((row) => row.header.id),
+      ])]
       return sessionIds.filter((id) => !state.archivedSessionIds.includes(id) && !workspace.sessionIds.includes(id))
     },
     async reload() { await vaultFiber.dispose(); await loadVault() },
   }
 }
 
-test('永久清除已加载会话并刷新后，不得出现未分组幽灵会话', { timeout: 5000 }, async (t) => {
+test('永久清除已加载会话并刷新后，不得出现未分组幽灵会话', { timeout: 15000 }, async (t) => {
   const app = await fixture(t)
   assert.deepEqual(await app.ungrouped(), [])
   assert.deepEqual(await app.batch('purge'), { succeeded: ['session-a'], failed: [] })
@@ -189,7 +223,7 @@ test('永久清除已加载会话并刷新后，不得出现未分组幽灵会�
   assert.deepEqual(app.logs.filter((log) => log.type === 'warn'), [])
 })
 
-test('批量清除同时处理已加载与未加载会话', { timeout: 5000 }, async (t) => {
+test('批量清除同时处理已加载与未加载会话', { timeout: 15000 }, async (t) => {
   const app = await fixture(t, { ids: ['session-a', 'session-b', 'session-c'], liveIds: ['session-a', 'session-b'] })
   assert.deepEqual(await app.batch('purge'), { succeeded: ['session-a', 'session-b', 'session-c'], failed: [] })
   await app.snapshot()
@@ -199,28 +233,26 @@ test('批量清除同时处理已加载与未加载会话', { timeout: 5000 }, a
   assert.equal(app.cache.size, 0)
 })
 
-for (const listFormat of ['headers', 'snapshots']) {
-  test(`${listFormat} 列表兼容：移入回收站、恢复再清除，不影响其它会话`, { timeout: 5000 }, async (t) => {
-    const app = await fixture(t, { startInTrash: false, ids: ['session-a', 'session-b'], listFormat })
-    assert.equal((await app.snapshot()).counts.active, 2)
-    assert.deepEqual(await app.batch('trash', ['session-a']), { succeeded: ['session-a'], failed: [] })
-    assert.deepEqual((await app.snapshot()).counts, { active: 1, archived: 0, trash: 1 })
-    assert.ok(app.state().archivedSessionIds.includes('session-a'), '回收站会话不能被当作孤儿解除隐藏')
-    assert.ok(app.store.get('session-a'), '可恢复删除不驱逐会话')
-    assert.deepEqual(await app.batch('restore', ['session-a']), { succeeded: ['session-a'], failed: [] })
-    assert.equal((await app.snapshot()).counts.active, 2)
-    await app.batch('trash', ['session-a'])
-    assert.deepEqual(await app.batch('purge', ['session-a']), { succeeded: ['session-a'], failed: [] })
-    const snapshot = await app.snapshot()
-    assert.deepEqual(snapshot.sessions.map((row) => row.sessionId), ['session-b'])
-    assert.deepEqual(await app.ungrouped(), [])
-    assert.equal(app.store.get('session-a'), undefined)
-    assert.ok(app.store.get('session-b'))
-    assert.ok(app.cache.has('session-b'))
-  })
-}
+test('移入回收站、恢复再清除，不影响其它会话', { timeout: 15000 }, async (t) => {
+  const app = await fixture(t, { startInTrash: false, ids: ['session-a', 'session-b'] })
+  assert.equal((await app.snapshot()).counts.active, 2)
+  assert.deepEqual(await app.batch('trash', ['session-a']), { succeeded: ['session-a'], failed: [] })
+  assert.deepEqual((await app.snapshot()).counts, { active: 1, archived: 0, trash: 1 })
+  assert.ok(app.state().archivedSessionIds.includes('session-a'), '回收站会话不能被当作孤儿解除隐藏')
+  assert.ok(app.store.get('session-a'), '可恢复删除不驱逐会话')
+  assert.deepEqual(await app.batch('restore', ['session-a']), { succeeded: ['session-a'], failed: [] })
+  assert.equal((await app.snapshot()).counts.active, 2)
+  await app.batch('trash', ['session-a'])
+  assert.deepEqual(await app.batch('purge', ['session-a']), { succeeded: ['session-a'], failed: [] })
+  const snapshot = await app.snapshot()
+  assert.deepEqual(snapshot.sessions.map((row) => row.sessionId), ['session-b'])
+  assert.deepEqual(await app.ungrouped(), [])
+  assert.equal(app.store.get('session-a'), undefined)
+  assert.ok(app.store.get('session-b'))
+  assert.ok(app.cache.has('session-b'))
+})
 
-test('清除与快照并发时，不得提前解除归档隐藏', { timeout: 5000 }, async (t) => {
+test('清除与快照并发时，不得提前解除归档隐藏', { timeout: 15000 }, async (t) => {
   const reached = deferred()
   const release = deferred()
   const app = await fixture(t, { afterDetach: async () => { reached.resolve(); await release.promise } })
@@ -247,7 +279,7 @@ test('清除与快照并发时，不得提前解除归档隐藏', { timeout: 500
   assert.deepEqual(app.visibilityWindows, [])
 })
 
-test('内存清理失败时保持隐藏与重试目录，重载插件后完成清理', { timeout: 5000 }, async (t) => {
+test('内存清理失败时保持隐藏与重试目录，重载插件后完成清理', { timeout: 15000 }, async (t) => {
   const app = await fixture(t)
   const entry = app.store.liveEntryFor(app.store.get('session-a'))
   const detach = entry.detach
@@ -266,7 +298,7 @@ test('内存清理失败时保持隐藏与重试目录，重载插件后完成�
   assert.deepEqual(app.state().archivedSessionIds, [])
 })
 
-test('运行中会话禁止移入回收站', { timeout: 5000 }, async (t) => {
+test('运行中会话禁止移入回收站', { timeout: 15000 }, async (t) => {
   const app = await fixture(t, { startInTrash: false, runningIds: ['session-a'] })
   const result = await app.batch('trash')
   assert.deepEqual(result.succeeded, [])
@@ -275,18 +307,18 @@ test('运行中会话禁止移入回收站', { timeout: 5000 }, async (t) => {
   assert.equal((await app.snapshot()).counts.active, 1)
 })
 
-test('回收站中重新运行的会话不得被永久清除', { timeout: 5000 }, async (t) => {
+test('回收站中重新运行的会话不得被永久清除', { timeout: 15000 }, async (t) => {
   const app = await fixture(t, { runningIds: ['session-a'] })
   const result = await app.batch('purge')
   assert.deepEqual(result.succeeded, [])
   assert.equal(result.failed[0]?.code, 'session-busy')
   assert.equal(app.entries().length, 1)
   assert.ok(app.store.get('session-a'))
-  assert.ok(existsSync(join(app.home, 'session-vault/trash/session-a/session.jsonl')))
+  assert.ok(await hasSessionArtifact(join(app.home, 'session-vault/trash/session-a')))
 })
 
-test('持久化列举失败时保留归档状态', { timeout: 5000 }, async (t) => {
-  const app = await fixture(t, { failList: () => true })
+test('持久化列举失败时保留归档状态', { timeout: 15000 }, async (t) => {
+  const app = await fixture(t, { startInTrash: false, archivedIds: ['session-a'], failList: () => true })
   assert.ok(app.state().archivedSessionIds.includes('session-a'))
   assert.ok(app.store.get('session-a'))
 })

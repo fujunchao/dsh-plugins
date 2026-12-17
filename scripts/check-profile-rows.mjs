@@ -17,11 +17,29 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const self = fileURLToPath(import.meta.url)
 const args = process.argv.slice(2)
+
+// Packaged Desktop keeps the DSH packages inside app.asar, which ordinary Node cannot read.
+// Re-run under the running Electron binary when the caller supplied it, so built-in rows are
+// resolved against the installation that actually serves the profile instead of a global npm copy.
+if (
+  process.versions.electron === undefined
+  && process.env.DSH_NODE_EXECUTABLE !== undefined
+  && process.env.DSH_INSTALL_DIR?.includes('.asar')
+) {
+  const child = spawnSync(process.env.DSH_NODE_EXECUTABLE, [self, ...args], {
+    stdio: 'inherit',
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+  })
+  process.exit(child.status ?? 1)
+}
+
+const root = path.resolve(path.dirname(self), '..')
 const strict = args.includes('--strict')
 const named = args.indexOf('--profile')
 const profile = named === -1
@@ -38,6 +56,17 @@ const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
 const dependencies = Object.keys(manifest.dependencies ?? {})
 const bundles = manifest.dsh?.profile?.bundles ?? []
 const resolve = createRequire(manifestFile)
+const installManifest = process.env.DSH_INSTALL_DIR === undefined
+  ? undefined
+  : path.join(process.env.DSH_INSTALL_DIR, 'package.json')
+let resolveInstall
+if (installManifest !== undefined) {
+  try {
+    resolveInstall = createRequire(installManifest)
+  } catch {
+    // A plain Node process cannot open an ASAR path; the re-exec above handles packaged Desktop.
+  }
+}
 
 /** Every plugin the snapshot publishes, by package name. */
 function snapshotPlugins() {
@@ -76,8 +105,15 @@ function resolveRow(name) {
     const file = decodeURIComponent(new URL(name).pathname).replace(/^\/([A-Za-z]:)/u, '$1')
     return fs.existsSync(file) ? { ok: true, kind: 'file', at: file } : { ok: false, kind: 'file', at: file }
   }
-  for (const candidate of [name, `${name}/package.json`]) {
-    try { return { ok: true, kind: 'package', at: resolve.resolve(candidate) } } catch { /* try the next form */ }
+  // Built-in packages must resolve from the running installation; a globally installed npm copy
+  // of DSH is not what the Loader serves and may be an older release.
+  const resolvers = name.startsWith('@deepseek-ai/') && resolveInstall !== undefined
+    ? [resolveInstall, resolve]
+    : [resolve, resolveInstall].filter(Boolean)
+  for (const resolver of resolvers) {
+    for (const candidate of [name, `${name}/package.json`]) {
+      try { return { ok: true, kind: 'package', at: resolver.resolve(candidate) } } catch { /* try the next form */ }
+    }
   }
   return { ok: false, kind: 'package', at: name }
 }

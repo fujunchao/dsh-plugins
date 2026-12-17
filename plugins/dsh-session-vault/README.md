@@ -2,7 +2,7 @@
 
 [中文](README.md) · [English](README.en.md)
 
-一个面向 **DeepSeek Harness（DSH）`>=0.2.2-rc.3 <0.3.0-0`** 的开源会话管理插件。它把活动会话、归档会话和回收站集中到一个设置页中，提供可恢复的删除流程，同时不注册模型工具、不修改 Router preset，也不注入网页 DOM。
+一个面向 **DeepSeek Harness（DSH）`^0.3.0-rc.3`** 的开源会话管理插件。它把活动会话、归档会话和回收站集中到一个设置页中，提供可恢复的删除流程，同时不注册模型工具、不修改 Router preset，也不注入网页 DOM。
 
 > **默认语言：中文**　[切换到 English](README.en.md)
 
@@ -22,7 +22,7 @@
 
 ### 1. 三类会话统一管理
 
-在 **设置 → 会话保险库** 中提供三个标签页：
+在 **左侧栏 → 会话保险库**（也可从 **设置 → 会话保险库** 进入）中提供三个标签页：
 
 - **活动**：当前未归档的会话；
 - **归档**：被隐藏但仍然保留的会话；
@@ -76,13 +76,13 @@
 
 | 项目 | 要求 |
 | --- | --- |
-| DSH | `>=0.2.2-rc.3 <0.3.0-0`（见 `package.json` 的 `engines.dsh`） |
+| DSH | `^0.3.0-rc.3`（见 `package.json` 的 `engines.dsh`） |
 | Node.js | `22.19+` 或 `24+` |
 | Profile | `web` |
 | 存储后端 | DSH Web 默认的 JSON storage/domain 组合 |
 | 持久化后端 | 需要提供独立会话记录路径的 `sessionPersistence` |
 
-插件使用了自 rc.7 引入的 `workspaceRegistry.requireState()` / `setState()` 状态原语来实现取消归档，因此不保证兼容更早版本。使用非标准会话持久化后端时，如果后端无法定位独立会话目录，插件会拒绝移动操作，而不是猜测或删除未知文件。
+归档与取消归档使用 `workspaceRegistry.archiveSession()` / `unarchiveSession()` 公共 API；内存会话释放兼容 0.2.x 的 `announcing` 与 0.3.0 的 `announcement` 公告状态。使用非标准会话持久化后端时，如果后端无法定位独立会话目录，插件会拒绝移动操作，而不是猜测或删除未知文件。
 
 ## 安装
 
@@ -110,13 +110,13 @@ dsh plugin --profile web list
 dsh-session-vault
 ```
 
-随后打开 **设置 → 会话保险库**。注意：本插件是标准 DSH Host/Client 插件，**不通过 `dsh-super-injector` 管理**；因此 Super Injector 页面显示“注入器已加载 0 个插件”是正常的，不代表本插件没有加载。
+随后打开 **左侧栏 → 会话保险库**（或 **设置 → 会话保险库**）。注意：本插件是标准 DSH Host/Client 插件，**不通过 `dsh-super-injector` 管理**；因此 Super Injector 页面显示“注入器已加载 0 个插件”是正常的，不代表本插件没有加载。
 
 ## 使用方法
 
 ### 归档会话
 
-1. 打开 **设置 → 会话保险库 → 活动**；
+1. 打开 **左侧栏 → 会话保险库 → 活动**（或 **设置 → 会话保险库 → 活动**）；
 2. 勾选一个或多个会话；
 3. 点击 **归档**。
 
@@ -179,7 +179,7 @@ dsh-session-vault
 - `GET /snapshot`：读取会话和回收站快照；
 - `POST /batch`：执行批量操作，body 为 `{ "action": "...", "sessionIds": [...] }`。
 
-这些接口不是对外开放的公共 API。插件会校验远端地址、`Host`、`Origin` 和 Fetch Metadata，只允许本机同源请求。不要把 DSH Web 端口直接暴露到公网或不可信局域网；该接口本身不提供账号认证。
+这些接口不是对外开放的公共 API。插件会校验远端地址、`Host`、`Origin` 和 Fetch Metadata，只允许本机同源请求。自 DSH 0.3.0 起，`webServer.register` 的路由默认要求宿主鉴权（`auth: 'required'`），本插件不覆盖该默认值：从 DSH Web 页面发起的同源 `fetch` 会自动携带登录 Cookie，而直接用 curl/脚本访问 `/dsh-session-vault/api` 时需要带上 DSH 的登录 Cookie，否则宿主会在进入插件处理器前返回 401/403/503。不要把 DSH Web 端口直接暴露到公网或不可信局域网。
 
 ## 故障排查
 
@@ -245,7 +245,7 @@ DSH_TEST_HOST_ROOT="$HOME/.dsh/profiles/web" pnpm integration
 
 ```text
 src/index.ts       Host 插件、API、文件事务
-src/client.tsx     设置页 UI
+src/client.tsx     管理页 UI（左侧栏主面板 + 设置页 + 插件卡片）
 src/core.ts        路径、会话 ID、请求边界校验
 src/contract.ts    Host/Client 共享类型
 tests/             单元测试和 bundle 冒烟测试
@@ -259,7 +259,7 @@ lib/               发布和 DSH 运行时加载的构建产物
 本插件由两个标准入口组成：
 
 - **Host**：依赖 `webServer`、`sessionPersistence`、`sessions`、`workspaceRegistry`、`agents` 和 `storageDomain`，负责安全 API、内存会话释放与会话目录操作；
-- **Client**：依赖 DSH 的 slots、locale、sessions、workspaces 服务，只注册一个 `settings.section` 设置区。
+- **Client**：依赖 DSH 的 slots、locale、sessions、workspaces 服务，注册 `sidebar.panellist` + `main`（左侧栏 → 会话保险库）与 `settings.section`（设置 → 会话保险库）两个入口，指向同一个页面。
 
 它没有模型工具入口，也没有 Super Injector 专用注入入口。
 

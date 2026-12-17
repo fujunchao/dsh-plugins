@@ -100,16 +100,21 @@ async function resolveApiKey(ctx, options) {
   return { apiKey: undefined, source: undefined };
 }
 
-/** 当前会话工作区根：registry 命中会话 → 最后一个 workspace → 回退 cwd。 */
+/** 当前会话工作区根：sessionIds 命中会话 → 最后一个 workspace → 回退会话 header.cwd。 */
 function resolveWorkspaceRoot(ctx, agent) {
+  const sessionId = agent?.session?.id;
   try {
     const list = ctx.workspaceRegistry?.list?.() ?? [];
+    if (sessionId !== undefined) {
+      const own = list.find((workspace) => Array.isArray(workspace?.sessionIds) && workspace.sessionIds.includes(sessionId));
+      if (own?.path) return own.path;
+    }
     const last = list[list.length - 1];
     if (last?.path) return last.path;
   } catch {
     /* registry 未就绪 */
   }
-  const cwd = agent?.session?.cwd;
+  const cwd = agent?.session?.header?.cwd;
   return cwd || process.cwd();
 }
 

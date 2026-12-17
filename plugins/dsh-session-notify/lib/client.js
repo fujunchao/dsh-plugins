@@ -532,7 +532,12 @@ window.__ModuleLoader__.load({
     // ---------------------------------------------------------------- 插件体
 
     /** 硬依赖只有 slots；其余服务用 ctx.get 可选获取。 */
-    exports.inject = ['slots', 'sessions', 'locale'];
+    // These are the services this client reads directly. uiSession.sessionStatus is a nested
+    // Cordis service: reading it without its own inject entry throws at apply() time.
+    exports.inject = [
+      'slots', 'sessions', 'locale', 'configForms',
+      'uiSession', 'uiSession.sessionStatus', 'uiWorkspace', 'remote',
+    ];
 
     /**
      * @param {any} ctx - 客户端 Cordis 上下文。
@@ -569,7 +574,7 @@ window.__ModuleLoader__.load({
       }
 
       // ---- 配置：configForms 按命名空间取 ----
-      const configForms = ctx.get('configForms');
+      const configForms = ctx.configForms;
       const scope = configForms === undefined ? undefined : configForms.get(NS);
       /**
        * 读当前生效配置（草稿未保存时不生效）。

@@ -269,7 +269,10 @@ test("plain Config schema validates through Standard Schema", () => {
   assert.ok(Array.isArray(bad.issues));
   assert.equal(bad.issues[0].path[0], "baseUrl");
 
-  const schema = Config.toJSON();
+  // 0.3.0 的 settings 服务用 `"toJSON" in schema` 识别 Schemastery 模式，再读
+  // `schema.meta.volatile`；plain fallback 没有 meta，因此不能暴露 toJSON。
+  assert.equal("toJSON" in Config, false);
+  const schema = Config["~standard"].jsonSchema.input();
   assert.equal(schema.type, "object");
   assert.deepEqual(Object.keys(schema.properties).sort(), ["baseUrl", "timeoutSeconds", "token"]);
   assert.equal(schema.properties.token["x-dsh-volatile"], true);
