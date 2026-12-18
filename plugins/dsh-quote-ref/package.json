@@ -1,6 +1,6 @@
 {
   "name": "dsh-quote-ref",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "type": "module",
   "description": "DeepSeekRuntime (DSH) plugin: quote selected conversation text into the composer as a compact reference chip, expanding to the full text on send.",
   "keywords": [
@@ -25,7 +25,7 @@
   "license": "MIT",
   "engines": {
     "node": ">=20",
-    "dsh": "^0.3.0-rc.3"
+    "dsh": "^0.3.0-rc.4"
   },
   "main": "lib/index.js",
   "exports": {

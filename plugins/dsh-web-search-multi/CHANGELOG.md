@@ -1,3 +1,29 @@
+## 0.3.6 - 2026-12-18
+
+- 适配 DSH 0.3.0-rc.4：`engines.dsh` 改为 `^0.3.0-rc.4`；本地 DSH 依赖
+  （`dsh-web` / `dsh-llm` / `dsh-settings` / `dsh-credentials` / `dsh-launch-environment`）
+  升级到 `0.3.0-rc.4`，`@deepseek-ai/schemastery` 保持 `~3.20.0`，重新生成 lockfile。
+- 本次仅刷新兼容声明与依赖，无源码改动。
+
+## 0.3.5 - 2026-12-15
+
+- 新增「插件 → 内置插件配置 → Web 搜索」卡片入口（`plugins.item` 槽位，order 64）：
+  点卡片直接进入现有搜索配置页，summary 视图显示一行摘要。原「设置 → Web 搜索」独立设置页
+  （`settings.section`）保留，两个入口打开同一个页面；命名空间未被服务时不显示卡片。
+- `dsh.client.inject` 重新加入 `@deepseek-ai/dsh-client-ui-plugin-manager`（`plugins.item` 槽位由该模块声明）。
+- 更新 `test/client-bundle.test.js` 与 `test/credentials-api.test.js`：同时接受两个槽位并断言
+  `plugins.item` 的 id / order。
+
+## 0.3.4 - 2026-12-15
+
+- 适配 DSH 0.3.0-rc.2：`engines.dsh` 改为 `^0.3.0-rc.2`；本地 DSH 依赖
+  （`dsh-web` / `dsh-llm` / `dsh-settings` / `dsh-credentials` / `dsh-launch-environment`）
+  升级到 `0.3.0-rc.2`，`@deepseek-ai/schemastery` 对齐到 `~3.20.0`，重新生成 lockfile。
+- 补最小真实测试（此前工作副本无 `test/`，`npm test` 空跑）：`stabilizeToolCallIdentity`
+  空白帧修补与索引隔离、`searchResponses` 引用置顶/跟踪参数去重/截断、`apply` 注册
+  provider `multi` 与 `llm/stream` 钩子、`available()`、无 key 的
+  `WEB_PROVIDER_CREDENTIAL_MISSING`，共 9 条。
+
 ## 0.3.1 - 2026-11-19
 
 - Responses 后端（OpenAI / Grok）来源排序修正：回答里真正被引用的 URL（`output_text.annotations` 的

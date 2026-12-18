@@ -130,7 +130,7 @@ dsh --profile web plugin add 'link:~/.dsh/plugins/dsh-research-team'
 dsh --profile web            # 重启后生效
 ```
 
-要求：DSH `^0.3.0-rc.3`（见 `package.json` 的 `engines.dsh`）。插件依赖宿主提供的 `tools` / `subagents` 服务，并需要可用的模型额度——每位专家都是一次真实的子代理调用。
+要求：DSH `^0.3.0-rc.4`（见 `package.json` 的 `engines.dsh`）。插件依赖宿主提供的 `tools` / `subagents` 服务，并需要可用的模型额度——每位专家都是一次真实的子代理调用。
 
 ## 构建
 

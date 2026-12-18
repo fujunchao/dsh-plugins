@@ -359,8 +359,8 @@ test("locale dictionaries stay key-compatible", () => {
   const enKeys = Object.keys(api.en).sort();
   assert.deepEqual(enKeys, zhKeys);
 });
-test("manifest declares the 0.3.0-rc.3 compatibility line", () => {
+test("manifest declares the 0.3.0-rc.4 compatibility line", () => {
   const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "0.1.2");
-  assert.equal(pkg.engines.dsh, "^0.3.0-rc.3");
+  assert.equal(pkg.version, "0.1.3");
+  assert.equal(pkg.engines.dsh, "^0.3.0-rc.4");
 });
