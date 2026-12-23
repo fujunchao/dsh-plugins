@@ -514,6 +514,46 @@ export function createTuner(ctx, options = {}) {
     },
 
     /**
+     * 校验「单个模型的默认思考等级」是否合法；返回 null 表示合法，否则返回原因。
+     *
+     * 优先以 `llm.resolveModelInfo` 的实时能力为准；当模型尚未在运行时注册
+     * （例如刚创建尚未配密钥的供应商）时，退回检查配置层里该模型声明的 `reasoningEfforts`。
+     */
+    async validateModelEffort(route, modelId, effort, signal) {
+      if (effort === null || effort === undefined || effort === '') return null
+      if (!LEVELS.includes(effort)) return `未知的思考等级：${effort}`
+      const llm = ctx.get?.('llm')
+      if (llm !== undefined && typeof llm.resolveModelInfo === 'function') {
+        try {
+          const info = await llm.resolveModelInfo(route, modelId, signal)
+          const { supported } = reasoningOf(info)
+          if (supported.length === 0) return `${route}/${modelId} 当前不提供思考等级`
+          if (!supported.includes(effort)) return `${route}/${modelId} 不支持思考等级 ${effort}`
+          return null
+        } catch {
+          // 运行时未就绪（例如未配密钥）时继续走配置层校验
+        }
+      }
+      try {
+        const view = describe()
+        const profile = routeProfiles(view)[route]
+        const model = Array.isArray(profile?.models)
+          ? profile.models.find((entry) => entry !== null && typeof entry === 'object' && entry.id === modelId)
+          : undefined
+        if (model !== undefined) {
+          if (model.reasoningEfforts === false) return `${route}/${modelId} 已设为不推理，无法设置默认思考等级`
+          if (model.reasoningEfforts !== null && typeof model.reasoningEfforts === 'object') {
+            const declared = Object.keys(model.reasoningEfforts)
+            if (!declared.includes(effort)) return `${route}/${modelId} 不支持思考等级 ${effort}`
+          }
+        }
+      } catch {
+        // settings 缺席时已通过 LEVELS 白名单，放行
+      }
+      return null
+    },
+
+    /**
      * 写模型字段或提供商字段。
      *
      * `model.id` 与 `modelId` 不同即**改名**（ADR 0009 第 2 条）：

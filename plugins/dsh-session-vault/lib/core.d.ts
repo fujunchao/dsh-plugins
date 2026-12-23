@@ -48,6 +48,13 @@ export declare function ensureDirectoryAbsent(path: string, { attempts, interval
  * undefined，与旧 locate() 对内存型后端的语义一致。
  */
 export declare function locateSessionArtifact(sessionsRoot: string, sessionId: string): string | undefined;
+/**
+ * 一次性扫描 DSH sessions 根目录，建立 `sessionId -> 记录文件路径` 索引。
+ *
+ * 在批量操作或读取快照时，若持久化快照未自带 `location.path`，用一次 O(W + M) 扫描
+ * 替代对每个会话重复遍历所有工作目录的 O(M × W) 同步 I/O。
+ */
+export declare function indexSessionArtifacts(sessionsRoot: string): Map<string, string>;
 export declare function sessionDirectoryFromArtifact(sessionsRoot: string, artifactPath: string): string;
 export declare function normalizeIds(value: unknown): string[];
 export declare function formatFailure(error: unknown): {

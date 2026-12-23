@@ -35,6 +35,7 @@ export function emptyState() {
     teamDefaultEnabled: false,
     carryEffort: true,
     taskFirstHint: false,
+    modelEfforts: {},
     lastApply: null,
   }
 }
@@ -56,6 +57,95 @@ export function normalizeSelection(value) {
   }
 }
 
+/**
+ * 收敛单条「模型默认思考等级」规则。
+ * 显式设置默认档位时默认锁定（`locked !== false`），留空则视为未设置（返回 null）。
+ */
+export function normalizeModelEffort(value) {
+  if (value === null || typeof value !== 'object') return null
+  const effort = typeof value.effort === 'string' ? value.effort.trim() : ''
+  if (effort.length === 0) return null
+  return {
+    effort,
+    locked: value.locked !== false,
+  }
+}
+
+/**
+ * 收敛整张模型默认思考等级表：`{ [route]: { [modelId]: { effort, locked } } }`。
+ * 用二层对象而不是 `route/model` 拼接键，避免模型 id 含 `/`（如 OpenRouter）时产生歧义。
+ */
+export function normalizeModelEfforts(raw) {
+  const out = {}
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return out
+  for (const [rawRoute, models] of Object.entries(raw)) {
+    const route = typeof rawRoute === 'string' ? rawRoute.trim() : ''
+    if (route.length === 0 || models === null || typeof models !== 'object' || Array.isArray(models)) continue
+    const bucket = {}
+    for (const [rawModel, rule] of Object.entries(models)) {
+      const modelId = typeof rawModel === 'string' ? rawModel.trim() : ''
+      if (modelId.length === 0) continue
+      const normalized = normalizeModelEffort(rule)
+      if (normalized !== null) bucket[modelId] = normalized
+    }
+    if (Object.keys(bucket).length > 0) out[route] = bucket
+  }
+  return out
+}
+
+/** 读取单个模型的默认思考等级规则；未配置返回 null。 */
+export function getModelEffort(state, route, modelId) {
+  if (state === null || typeof state !== 'object') return null
+  const map = state.modelEfforts
+  if (map === null || typeof map !== 'object') return null
+  const bucket = map[route]
+  if (bucket === null || typeof bucket !== 'object') return null
+  return normalizeModelEffort(bucket[modelId])
+}
+
+/** 写入或清除单个模型的默认思考等级规则（纯函数，返回新 state）。 */
+export function setModelEffort(state, route, modelId, rule) {
+  const r = typeof route === 'string' ? route.trim() : ''
+  const m = typeof modelId === 'string' ? modelId.trim() : ''
+  if (r.length === 0 || m.length === 0) return state
+  const nextMap = normalizeModelEfforts(state?.modelEfforts)
+  const normalized = normalizeModelEffort(rule)
+  if (normalized === null) {
+    if (nextMap[r] !== undefined) {
+      delete nextMap[r][m]
+      if (Object.keys(nextMap[r]).length === 0) delete nextMap[r]
+    }
+  } else {
+    nextMap[r] = { ...(nextMap[r] ?? {}), [m]: normalized }
+  }
+  return { ...state, modelEfforts: nextMap }
+}
+
+/** 模型改名时同步迁移它的默认思考等级规则。 */
+export function renameModelEffort(state, route, fromId, toId) {
+  if (fromId === toId) return { state, migrated: false }
+  const existing = getModelEffort(state, route, fromId)
+  if (existing === null) return { state, migrated: false }
+  const nextMap = normalizeModelEfforts(state?.modelEfforts)
+  delete nextMap[route][fromId]
+  nextMap[route][toId] = existing
+  return { state: { ...state, modelEfforts: nextMap }, migrated: true }
+}
+
+/** 删除单个模型的默认思考等级规则。 */
+export function removeModelEffort(state, route, modelId) {
+  if (getModelEffort(state, route, modelId) === null) return { state, removed: false }
+  return { state: setModelEffort(state, route, modelId, null), removed: true }
+}
+
+/** 删除整条供应商下的全部模型默认思考等级规则。 */
+export function removeRouteEfforts(state, route) {
+  const nextMap = normalizeModelEfforts(state?.modelEfforts)
+  if (nextMap[route] === undefined) return { state, removed: false }
+  delete nextMap[route]
+  return { state: { ...state, modelEfforts: nextMap }, removed: true }
+}
+
 /** 把任意输入收敛成一份合法状态：缺字段补默认，类型不对丢弃。 */
 export function normalizeState(raw) {
   const base = emptyState()
@@ -67,6 +157,7 @@ export function normalizeState(raw) {
     teamDefaultEnabled: raw.teamDefaultEnabled === true,
     carryEffort: raw.carryEffort !== false,
     taskFirstHint: raw.taskFirstHint === true,
+    modelEfforts: normalizeModelEfforts(raw.modelEfforts),
     lastApply: lastApply !== null && typeof lastApply === 'object'
       ? {
           at: typeof lastApply.at === 'string' ? lastApply.at : '',

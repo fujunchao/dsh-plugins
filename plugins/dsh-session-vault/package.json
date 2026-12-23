@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-vault",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "DSH 会话管理插件：活动 / 归档 / 回收站三态集中管理，支持搜索、批量操作与可恢复的永久清除。",
   "keywords": [
     "dsh",

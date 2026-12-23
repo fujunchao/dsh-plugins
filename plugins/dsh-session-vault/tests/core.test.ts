@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   assertUniqueTrashPaths,
+  indexSessionArtifacts,
   isLoopbackHost,
   isLoopbackRemoteAddress,
   isPathInside,
@@ -230,5 +231,33 @@ describe('SessionStore live entry 的 detach 延迟判定', () => {
   it('空闲 entry 立即 detach', () => {
     expect(shouldDeferSessionDetach({})).toBe(false)
     expect(shouldDeferSessionDetach({ announcing: false, appending: false })).toBe(false)
+  })
+})
+
+describe('indexSessionArtifacts 单遍索引扫描', () => {
+  const leftovers: string[] = []
+
+  afterEach(async () => {
+    await Promise.all(leftovers.splice(0).map((dir) => rm(dir, { recursive: true, force: true }).catch(() => {})))
+  })
+
+  it('一次遍历收集多个工作目录下的会话记录并忽略锁文件与非法目录', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsv-index-'))
+    leftovers.push(root)
+    const s1 = join(root, 'proj-a', 'session-a1')
+    const s2 = join(root, 'proj-b', 'session-b2')
+    const invalid = join(root, 'proj-b', 'not-a-session')
+    await mkdir(s1, { recursive: true })
+    await mkdir(s2, { recursive: true })
+    await mkdir(invalid, { recursive: true })
+    await writeFile(join(s1, 'session.v4.jsonl.lock'), '')
+    await writeFile(join(s1, 'session.v4.jsonl.zstd'), 'data')
+    await writeFile(join(s2, 'session.v4.jsonl'), 'data')
+    await writeFile(join(invalid, 'session.v4.jsonl'), 'data')
+
+    const index = indexSessionArtifacts(root)
+    expect(index.get('session-a1')).toBe(join(s1, 'session.v4.jsonl.zstd'))
+    expect(index.get('session-b2')).toBe(join(s2, 'session.v4.jsonl'))
+    expect(index.has('not-a-session')).toBe(false)
   })
 })

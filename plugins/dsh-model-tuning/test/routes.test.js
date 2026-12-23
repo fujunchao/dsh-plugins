@@ -599,3 +599,80 @@ test('POST /provider/undo：没有快照时 400 并说明原因', async () => {
   assert.match((await response.json()).error.message, /还没有可撤销/)
 })
 
+test('POST /model-effort：设置、更新锁定、校验非法档位以及清空恢复继承', async () => {
+  const { base } = await withPlugin()
+
+  // 缺参报错
+  const empty = await post(`${base}/model-effort`, { route: '', modelId: 'glm-5.3', effort: 'high' })
+  assert.equal(empty.status, 400)
+
+  // 不支持的档位报错（假 llm 支持 off/low/high/max，不含 xhigh）
+  const bad = await post(`${base}/model-effort`, { route: 'cli', modelId: 'glm-5.3', effort: 'xhigh' })
+  assert.equal(bad.status, 400)
+  assert.match((await bad.json()).error.message, /不支持思考等级/)
+
+  // 写入（默认 locked=true）
+  const saved = await post(`${base}/model-effort`, { route: 'cli', modelId: 'glm-5.3', effort: 'high' })
+  assert.equal(saved.status, 200)
+  assert.deepEqual((await saved.json()).state.modelEfforts.cli['glm-5.3'], { effort: 'high', locked: true })
+
+  // 更新为仅兜底（locked=false）
+  const unlocked = await post(`${base}/model-effort`, { route: 'cli', modelId: 'glm-5.3', effort: 'low', locked: false })
+  assert.equal(unlocked.status, 200)
+  assert.deepEqual((await unlocked.json()).state.modelEfforts.cli['glm-5.3'], { effort: 'low', locked: false })
+
+  // 传 null 清空
+  const cleared = await post(`${base}/model-effort`, { route: 'cli', modelId: 'glm-5.3', effort: null })
+  assert.equal(cleared.status, 200)
+  assert.equal((await cleared.json()).state.modelEfforts.cli, undefined)
+})
+
+test('模型改名 / 缩小档位集合 / 删模型 / 删供应商均联动维护 modelEfforts', async () => {
+  const { base } = await withPlugin({
+    providers: {
+      cli: {
+        displayName: 'cli',
+        api: 'anthropic-messages',
+        baseURL: 'https://gw.example',
+        apiKeyEnv: 'CLI_API_KEY',
+        models: [
+          { id: 'glm-5.3', reasoningEfforts: { low: 'low', high: 'high', max: 'max' } },
+          { id: 'glm-5.4', reasoningEfforts: { low: 'low', max: 'max' } },
+        ],
+      },
+    },
+  })
+
+  // 给 glm-5.3 设默认 high，给 glm-5.4 设默认 max
+  assert.equal((await post(`${base}/model-effort`, { route: 'cli', modelId: 'glm-5.3', effort: 'high' })).status, 200)
+  assert.equal((await post(`${base}/model-effort`, { route: 'cli', modelId: 'glm-5.4', effort: 'max' })).status, 200)
+
+  // 改名 glm-5.3 → glm-5.3-pro，同时把它的档位集合缩小为仅 low（原默认 high 不再支持）
+  const edited = await post(`${base}/model`, {
+    route: 'cli',
+    revision: 7,
+    modelId: 'glm-5.3',
+    model: { id: 'glm-5.3-pro', reasoningEfforts: { low: 'low' } },
+  })
+  assert.equal(edited.status, 200)
+  const editPayload = await edited.json()
+  assert.equal(editPayload.modelEffortMigrated, true)
+  assert.equal(editPayload.modelEffortPruned, 'high')
+
+  // 删掉 glm-5.4 → 对应 modelEffort 被清理
+  const removed = await post(`${base}/model/remove`, { route: 'cli', revision: 7, modelId: 'glm-5.4' })
+  assert.equal(removed.status, 200)
+  const stateAfterRemove = await (await fetch(`${base}/state`)).json()
+  assert.equal(stateAfterRemove.state.modelEfforts.cli, undefined)
+
+  // 给 cli 再设一条，再 DELETE /provider 整条清掉
+  assert.equal((await post(`${base}/model-effort`, { route: 'cli', modelId: 'glm-5.3', effort: 'low' })).status, 200)
+  const deleted = await fetch(`${base}/provider`, {
+    method: 'DELETE',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ route: 'cli', revision: 7 }),
+  })
+  assert.equal(deleted.status, 200)
+  const stateAfterDelete = await (await fetch(`${base}/state`)).json()
+  assert.equal(stateAfterDelete.state.modelEfforts.cli, undefined)
+})

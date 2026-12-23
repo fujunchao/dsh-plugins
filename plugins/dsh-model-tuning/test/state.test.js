@@ -7,9 +7,16 @@ import {
   STATE_VERSION,
   createStore,
   emptyState,
+  getModelEffort,
+  normalizeModelEffort,
+  normalizeModelEfforts,
   normalizeSelection,
   normalizeState,
   readState,
+  removeModelEffort,
+  removeRouteEfforts,
+  renameModelEffort,
+  setModelEffort,
   writeState,
 } from '../lib/state.js'
 
@@ -86,4 +93,47 @@ test('taskFirstHint：默认关，显式 true 才保留', () => {
   assert.equal(emptyState().taskFirstHint, false)
   assert.equal(normalizeState({ taskFirstHint: true }).taskFirstHint, true)
   assert.equal(normalizeState({ taskFirstHint: 'yes' }).taskFirstHint, false)
+})
+
+test('modelEfforts：收敛、默认锁定、兼容含斜杠的模型 id 及增删改名纯函数', () => {
+  assert.deepEqual(emptyState().modelEfforts, {})
+  assert.deepEqual(normalizeModelEffort({ effort: ' high ' }), { effort: 'high', locked: true })
+  assert.deepEqual(normalizeModelEffort({ effort: 'low', locked: false }), { effort: 'low', locked: false })
+  assert.equal(normalizeModelEffort({ effort: '' }), null)
+  assert.equal(normalizeModelEffort(null), null)
+
+  const normalized = normalizeModelEfforts({
+    openrouter: {
+      'google/gemini-2.5-pro': { effort: 'high' },
+      '': { effort: 'low' },
+      bad: { effort: '' },
+    },
+    emptyRoute: { x: { effort: '   ' } },
+  })
+  assert.deepEqual(normalized, {
+    openrouter: { 'google/gemini-2.5-pro': { effort: 'high', locked: true } },
+  })
+
+  let state = emptyState()
+  state = setModelEffort(state, 'cli', 'gemini-4-neon-cc-format', { effort: 'high', locked: true })
+  assert.deepEqual(getModelEffort(state, 'cli', 'gemini-4-neon-cc-format'), { effort: 'high', locked: true })
+
+  const renamed = renameModelEffort(state, 'cli', 'gemini-4-neon-cc-format', 'gemini-4-neon-v2')
+  assert.equal(renamed.migrated, true)
+  assert.equal(getModelEffort(renamed.state, 'cli', 'gemini-4-neon-cc-format'), null)
+  assert.deepEqual(getModelEffort(renamed.state, 'cli', 'gemini-4-neon-v2'), { effort: 'high', locked: true })
+
+  const removed = removeModelEffort(renamed.state, 'cli', 'gemini-4-neon-v2')
+  assert.equal(removed.removed, true)
+  assert.deepEqual(removed.state.modelEfforts, {})
+
+  const two = setModelEffort(
+    setModelEffort(emptyState(), 'cli', 'a', { effort: 'low', locked: false }),
+    'cli',
+    'b',
+    { effort: 'max', locked: true },
+  )
+  const dropped = removeRouteEfforts(two, 'cli')
+  assert.equal(dropped.removed, true)
+  assert.deepEqual(dropped.state.modelEfforts, {})
 })

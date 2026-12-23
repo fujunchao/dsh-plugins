@@ -5,11 +5,13 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createStore } from '../lib/state.js'
 import {
+  decideEffortOnSwitch,
   installHooks,
   isEligibleForDefaults,
   shouldCarryEffort,
   toModelSelection,
 } from '../lib/hooks.js'
+import { setModelEffort } from '../lib/state.js'
 import { createTuner } from '../lib/tune.js'
 
 const tempStore = () => createStore(join(mkdtempSync(join(tmpdir(), 'model-tuning-hooks-')), 'state.json'))
@@ -127,7 +129,7 @@ test('团队默认：开着才调 setEnabled，且只在根会话上', async () 
   assert.deepEqual(calls, [], '非根会话不调 setEnabled（上游会抛 TEAM_LEAD_REQUIRED）')
 })
 
-test('档位保持：换模型后补回上一档，且同一目标只补一次', async () => {
+test('档位保持：换模型后补回上一档，同一会话来回切换每次生效，同一事件 seq 严格去重', async () => {
   const store = tempStore() // carryEffort 默认 true
   const llm = {
     async resolveModelInfo(provider, model) {
@@ -141,17 +143,21 @@ test('档位保持：换模型后补回上一档，且同一目标只补一次',
   const session = { id: 's9', header: { origin: 'user' }, append() {} }
 
   // 第一次：A/max 已是当前选择（仅仅是记录）
-  ctx.fire('session/event', session, { type: 'model/selection', data: { provider: 'p', model: 'a', reasoningEffort: 'max' } })
+  ctx.fire('session/event', session, { seq: 1, type: 'model/selection', data: { provider: 'p', model: 'a', reasoningEffort: 'max' } })
   // 第二次：换到 q/b，上游自动塞了默认档 high
-  ctx.fire('session/event', session, { type: 'model/selection', data: { provider: 'q', model: 'b', reasoningEffort: 'high' } })
+  const switchEvent = { seq: 2, type: 'model/selection', data: { provider: 'q', model: 'b', reasoningEffort: 'high' } }
+  ctx.fire('session/event', session, switchEvent)
+  // 同一个 seq 重放：严格去重不重复补
+  ctx.fire('session/event', session, switchEvent)
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(agent.selects, [{ provider: 'q', model: 'b', reasoningEffort: 'max' }], '应把 max 带过去')
 
-  // 同样的切换再来一次：去重后不再补
-  ctx.fire('session/event', session, { type: 'model/selection', data: { provider: 'p', model: 'a', reasoningEffort: 'max' } })
-  ctx.fire('session/event', session, { type: 'model/selection', data: { provider: 'q', model: 'b', reasoningEffort: 'high' } })
+  // 切回 A 后再切到 B（新 seq）：同一会话里来回切换必须每次生效
+  ctx.fire('session/event', session, { seq: 4, type: 'model/selection', data: { provider: 'p', model: 'a', reasoningEffort: 'max' } })
+  ctx.fire('session/event', session, { seq: 5, type: 'model/selection', data: { provider: 'q', model: 'b', reasoningEffort: 'high' } })
   await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(agent.selects.length, 1)
+  assert.equal(agent.selects.length, 2)
+  assert.deepEqual(agent.selects[1], { provider: 'q', model: 'b', reasoningEffort: 'max' })
 })
 
 test('档位保持：开关关掉后不再补正', async () => {
@@ -179,4 +185,167 @@ test('档位保持：用户显式挑档（不等于默认档）时不动', async
   ctx.fire('session/event', session, { type: 'model/selection', data: { provider: 'q', model: 'b', reasoningEffort: 'low' } })
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(agent.selects, [])
+})
+
+test('decideEffortOnSwitch：模型锁定默认 > 保持上一档 > 未锁定兜底，且处理 Default(null)', () => {
+  const supported = ['low', 'medium', 'high', 'xhigh']
+  const prevMax = { provider: 'cli', model: 'glm-5.4', reasoningEffort: 'max' }
+  const prevLow = { provider: 'cli', model: 'glm-5.4', reasoningEffort: 'low' }
+  const nextDefault = { provider: 'cli', model: 'gemini-4-neon-cc-format', reasoningEffort: null }
+
+  // 场景 1：切到 gemini-4-neon-cc-format（上游省略档位变成 Default），模型锁定默认 high → 直接切到 high
+  assert.equal(
+    decideEffortOnSwitch({
+      prev: prevLow,
+      next: nextDefault,
+      supported,
+      defaultEffort: null,
+      modelRule: { effort: 'high', locked: true },
+      carryEffort: true,
+    }),
+    'high',
+  )
+
+  // 场景 2：未锁定（仅兜底）+ 上一档 low 受支持 + carryEffort 开 → 沿用 low
+  assert.equal(
+    decideEffortOnSwitch({
+      prev: prevLow,
+      next: nextDefault,
+      supported,
+      defaultEffort: null,
+      modelRule: { effort: 'high', locked: false },
+      carryEffort: true,
+    }),
+    'low',
+  )
+
+  // 场景 3：未锁定（仅兜底）+ 上一档 max 不受支持 → 退回模型默认档位 high（不落到 Default）
+  assert.equal(
+    decideEffortOnSwitch({
+      prev: prevMax,
+      next: nextDefault,
+      supported,
+      defaultEffort: null,
+      modelRule: { effort: 'high', locked: false },
+      carryEffort: true,
+    }),
+    'high',
+  )
+
+  // 场景 4：未设模型默认，但开启了 carryEffort 且上一档 low 受支持 → 即使目标 defaultEffort=null 也能带过去
+  assert.equal(
+    decideEffortOnSwitch({
+      prev: prevLow,
+      next: nextDefault,
+      supported,
+      defaultEffort: null,
+      modelRule: null,
+      carryEffort: true,
+    }),
+    'low',
+  )
+
+  // 场景 5：同模型手动调档（哪怕调到 null/defaultEffort）→ 绝不干预
+  assert.equal(
+    decideEffortOnSwitch({
+      prev: { provider: 'cli', model: 'gemini-4-neon-cc-format', reasoningEffort: 'xhigh' },
+      next: nextDefault,
+      supported,
+      defaultEffort: null,
+      modelRule: { effort: 'high', locked: true },
+      carryEffort: true,
+    }),
+    null,
+  )
+
+  // 场景 6：模型规则里的档位已不在 supported 里 → 安全跳过
+  assert.equal(
+    decideEffortOnSwitch({
+      prev: prevMax,
+      next: nextDefault,
+      supported: ['low', 'medium'],
+      defaultEffort: null,
+      modelRule: { effort: 'high', locked: true },
+      carryEffort: false,
+    }),
+    null,
+  )
+})
+
+test('模型默认思考等级：切到 Default(null) 自动纠偏，旧会话首切与快速连切竞态均安全', async () => {
+  const store = tempStore()
+  store.update((state) => ({
+    ...setModelEffort(state, 'cli', 'gemini-4-neon-cc-format', { effort: 'high', locked: true }),
+    carryEffort: false,
+  }))
+  let resolveSlow
+  const llm = {
+    async resolveModelInfo(provider, model) {
+      if (model === 'slow-model') {
+        await new Promise((resolve) => { resolveSlow = resolve })
+        return { provider, model, reasoning: { efforts: ['low', 'high'], defaultEffort: null } }
+      }
+      return { provider, model, reasoning: { efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: null } }
+    },
+  }
+  const agent = fakeAgent({ id: 's-resume' })
+  const ctx = fakeCtx({ llm, agents: { get: () => agent } })
+  installHooks({ ctx, store, tuner: createTuner(ctx) })
+
+  // 模拟重启后打开的旧会话（内存 lastSelection 为空），session.readEvents 返回历史上的 glm-5.4
+  const session = {
+    id: 's-resume',
+    header: { origin: 'user' },
+    append() {},
+    async readEvents() {
+      return [{ seq: 0, type: 'model/selection', data: { provider: 'cli', model: 'glm-5.4', reasoningEffort: 'max' } }]
+    },
+  }
+  // 首次切到 gemini-4-neon-cc-format（无 reasoningEffort → Default）
+  ctx.fire('session/event', session, { seq: 1, type: 'model/selection', data: { provider: 'cli', model: 'gemini-4-neon-cc-format' } })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(agent.selects, [{ provider: 'cli', model: 'gemini-4-neon-cc-format', reasoningEffort: 'high' }])
+
+  // 竞态验证：快速连切到 slow-model 后立刻切到 glm-5.4，slow-model 晚到的补正不能覆盖 glm-5.4
+  store.update((state) => setModelEffort(state, 'cli', 'slow-model', { effort: 'low', locked: true }))
+  ctx.fire('session/event', session, { seq: 2, type: 'model/selection', data: { provider: 'cli', model: 'slow-model' } })
+  await new Promise((resolve) => setImmediate(resolve))
+  ctx.fire('session/event', session, { seq: 3, type: 'model/selection', data: { provider: 'cli', model: 'glm-5.4', reasoningEffort: 'max' } })
+  resolveSlow()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(agent.selects.length, 1, '过期的 slow-model 补正不得覆盖已经切换到的 glm-5.4')
+})
+
+test('新会话默认与模型默认档位联动：跟随模型默认时自动套用模型默认档位', async () => {
+  const store = tempStore()
+  store.update((state) => ({
+    ...setModelEffort(state, 'cli', 'gemini-4-neon-cc-format', { effort: 'high', locked: true }),
+    defaults: { provider: 'cli', model: 'gemini-4-neon-cc-format', reasoningEffort: null },
+  }))
+  const llm = {
+    async resolveModelInfo(provider, model) {
+      return { provider, model, reasoning: { efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: null } }
+    },
+  }
+  const ctx = fakeCtx({ llm })
+  installHooks({ ctx, store, tuner: createTuner(ctx) })
+  const agent = fakeAgent({ id: 's-new' })
+  await ctx.fire('agent/created', { agent, source: 'startup' })
+  assert.deepEqual(agent.selects, [{ provider: 'cli', model: 'gemini-4-neon-cc-format', reasoningEffort: 'high' }])
+})
+
+test('未设插件新会话默认但原生默认落到 Default 时，自动补齐该模型的默认思考等级', async () => {
+  const store = tempStore()
+  store.update((state) => setModelEffort(state, 'cli', 'gemini-4-neon-cc-format', { effort: 'high', locked: true }))
+  const llm = {
+    async resolveModelInfo(provider, model) {
+      return { provider, model, reasoning: { efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: null } }
+    },
+  }
+  const ctx = fakeCtx({ llm })
+  installHooks({ ctx, store, tuner: createTuner(ctx) })
+  const agent = fakeAgent({ id: 's-native-default' })
+  agent.model.current = () => ({ provider: 'cli', model: 'gemini-4-neon-cc-format' })
+  await ctx.fire('agent/created', { agent, source: 'startup' })
+  assert.deepEqual(agent.selects, [{ provider: 'cli', model: 'gemini-4-neon-cc-format', reasoningEffort: 'high' }])
 })

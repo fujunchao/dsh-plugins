@@ -30,6 +30,7 @@
 | `dsh-session-notify` | 会话跑完 / 代理提问 / 轮次出错时弹 Windows 11 原生通知，点通知回到对应会话 | 界面 |
 | `dsh-thinking-scroll` | 给展开的推理块加可滚动窗口，并跟随流式输出 | 界面 |
 | `dsh-workspace-recent` | 侧边栏项目按最近工作时间自动排序 | 界面 |
+| `dsh-worktree-switcher` | 新建会话栏可手动切换 Git 工作树与分支，支持切已有工作树、检出本地/远程分支或即席建分支 | 界面 |
 | `dsh-session-lens` | 跨项目只读会话浏览：列项目、跨区检索、按轮次阅读 | 工具与数据 |
 | `dsh-session-vault` | 会话归档恢复、可恢复回收站、批量管理与安全永久清除 | 工具与数据 |
 | `dsh-siyuan-notes` | 在侧边栏浏览、搜索并块级编辑思源笔记，保存前自动备份 | 工具与数据 |

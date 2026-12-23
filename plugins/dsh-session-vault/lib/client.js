@@ -96,9 +96,9 @@ function formatTime(value) {
 		minute: "2-digit"
 	}).format(value);
 }
-async function api(method, init) {
+async function api(method, init, timeoutMs = 15e3) {
 	const controller = new AbortController();
-	const timer = window.setTimeout(() => controller.abort(), 15e3);
+	const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 	try {
 		const body = await (await fetch(`${API_PREFIX}/${method}`, {
 			...init,
@@ -118,7 +118,7 @@ async function batch(action, sessionIds) {
 			action,
 			sessionIds
 		})
-	});
+	}, 6e4);
 }
 function useSnapshotStore(store) {
 	const subscribe = (0, react.useCallback)((listener) => store.subscribe(listener), [store]);
@@ -137,22 +137,50 @@ function SessionVault({ sessions, workspaces }) {
 	const [notice, setNotice] = (0, react.useState)(null);
 	const [confirmAction, setConfirmAction] = (0, react.useState)(null);
 	const [acknowledged, setAcknowledged] = (0, react.useState)(false);
-	const refresh = (0, react.useCallback)(async () => {
+	const busyRef = (0, react.useRef)(false);
+	const refreshSeqRef = (0, react.useRef)(0);
+	const autoRefreshTimerRef = (0, react.useRef)(null);
+	const initializedRef = (0, react.useRef)(false);
+	const refresh = (0, react.useCallback)(async (options) => {
+		if (autoRefreshTimerRef.current !== null) {
+			window.clearTimeout(autoRefreshTimerRef.current);
+			autoRefreshTimerRef.current = null;
+		}
+		const seq = ++refreshSeqRef.current;
 		setLoading(true);
 		try {
-			setSnapshot(await api("snapshot"));
-			setNotice(null);
+			const next = await api("snapshot");
+			if (seq !== refreshSeqRef.current) return;
+			setSnapshot(next);
+			if (options?.clearNotice !== false) setNotice(null);
 		} catch (error) {
+			if (seq !== refreshSeqRef.current) return;
 			setNotice({
 				ok: false,
 				text: error instanceof Error ? error.message : String(error)
 			});
 		} finally {
-			setLoading(false);
+			if (seq === refreshSeqRef.current) setLoading(false);
 		}
 	}, []);
 	(0, react.useEffect)(() => {
-		refresh();
+		if (busyRef.current) return;
+		if (!initializedRef.current) {
+			initializedRef.current = true;
+			refresh({ clearNotice: false });
+			return;
+		}
+		if (autoRefreshTimerRef.current !== null) window.clearTimeout(autoRefreshTimerRef.current);
+		autoRefreshTimerRef.current = window.setTimeout(() => {
+			autoRefreshTimerRef.current = null;
+			if (!busyRef.current) refresh({ clearNotice: false });
+		}, 120);
+		return () => {
+			if (autoRefreshTimerRef.current !== null) {
+				window.clearTimeout(autoRefreshTimerRef.current);
+				autoRefreshTimerRef.current = null;
+			}
+		};
 	}, [
 		refresh,
 		sessionState.ids,
@@ -185,6 +213,7 @@ function SessionVault({ sessions, workspaces }) {
 		setSelected((previous) => previous.size === selectableIds.length ? /* @__PURE__ */ new Set() : new Set(selectableIds));
 	};
 	const execute = async (action) => {
+		busyRef.current = true;
 		setBusy(true);
 		setNotice(null);
 		try {
@@ -195,13 +224,17 @@ function SessionVault({ sessions, workspaces }) {
 				text
 			});
 			setSelected(/* @__PURE__ */ new Set());
-			await refresh();
+			if (result.succeeded.length > 0 && (action === "purge" || action === "restore")) {
+				if (typeof sessions.refresh === "function") await sessions.refresh().catch(() => {});
+			}
+			await refresh({ clearNotice: false });
 		} catch (error) {
 			setNotice({
 				ok: false,
 				text: error instanceof Error ? error.message : String(error)
 			});
 		} finally {
+			busyRef.current = false;
 			setBusy(false);
 			setConfirmAction(null);
 			setAcknowledged(false);

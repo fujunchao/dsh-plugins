@@ -24,6 +24,7 @@ import {
 import {
   assertUniqueTrashPaths,
   formatFailure,
+  indexSessionArtifacts,
   isPathInside,
   isLoopbackHost,
   isLoopbackRemoteAddress,
@@ -46,6 +47,8 @@ export const inject = ['webServer', 'sessionPersistence', 'sessions', 'workspace
 const MAX_BODY_BYTES = 256 * 1024
 /** 清除墓碑的保留期：覆盖 idle checkpoint / teardown drain 等迟到写回的观察窗口。 */
 const TOMBSTONE_RETAIN_MS = 7 * 24 * 60 * 60 * 1000
+/** 批量磁盘 I/O（stat / rm）的并发上限，平衡吞吐与文件句柄占用。 */
+const FS_CONCURRENCY = 8
 
 const trashEntrySchema = z.object({
   sessionId: z.string(),
@@ -181,6 +184,40 @@ function evictLiveSession(ctx: Context, sessionId: string): boolean {
   }
   ctx.logger.info(`[dsh-session-vault] 已从内存中释放被清除的会话 ${sessionId}`)
   return true
+}
+
+/**
+ * 通知所有已连接客户端：某个已永久清除的会话已不存在。
+ *
+ * DSH 的 SessionController 仅监听内存会话的 `session/disposed` 事件并转发
+ * `api-session/removed`。对于未在当前进程内存加载过的冷会话，evictLiveSession
+ * 不会触发 `session/disposed`；如果不主动发出 `api-session/removed`，客户端
+ * SessionManager.summaries 中仍保留该会话，一旦解除归档遮蔽并解绑工作区，
+ * 它就会立即以「未分组」会话的身份冒回侧边栏。
+ *
+ * 必须在 `workspace.detachSession` 和 `setArchived(ctx, sessionId, false)` 之前发出，
+ * 避免客户端在两条流之间出现一帧「未分组」闪烁。
+ */
+function notifySessionRemoved(ctx: Context, sessionId: string): void {
+  ;(ctx as unknown as { emit?: (event: string, ...args: unknown[]) => void }).emit?.('api-session/removed', sessionId)
+}
+
+async function mapConcurrent<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let cursor = 0
+  const limit = Math.min(Math.max(1, concurrency), items.length)
+  await Promise.all(Array.from({ length: limit }, async () => {
+    while (cursor < items.length) {
+      const index = cursor
+      cursor += 1
+      results[index] = await worker(items[index]!)
+    }
+  }))
+  return results
 }
 
 function projectionCache(ctx: Context): ProjectionCacheDomain | undefined {
@@ -339,29 +376,49 @@ function titleFromCache(record: ProjectionCacheRecord | undefined, sessionId: st
   return typeof value === 'string' && value.trim() !== '' ? value : sessionId
 }
 
-function workspaceTitle(ctx: Context, sessionId: string): string | undefined {
+function buildWorkspaceTitleIndex(ctx: Context): Map<string, string> {
+  const index = new Map<string, string>()
   for (const workspace of ctx.workspaceRegistry.list()) {
-    if (workspace.sessionIds.includes(sessionId as SessionId)) return workspace.title
+    for (const id of workspace.sessionIds) {
+      const key = String(id)
+      if (!index.has(key)) index.set(key, workspace.title)
+    }
   }
-  return undefined
+  return index
+}
+
+interface PersistenceEntry {
+  header: SessionHeader
+  sizeBytes?: number
+  locationPath?: string
 }
 
 /**
  * 兼容 dsh 0.1.1 与 0.1.5 的 sessionPersistence.list() 返回结构：
- * 0.1.5 起 list() 返回 { header, revision, sizeBytes? } 快照数组，
- * 0.1.1 直接返回 header 数组。统一展开成 header 列表。
+ * 0.1.5+ 返回 { header, revision, sizeBytes?, location?: { path } } 快照数组，
+ * 0.1.1 直接返回 header 数组。统一提取 header 与可选的 sizeBytes / 物理路径。
  */
-function persistenceHeaders(snapshots: readonly unknown[]): SessionHeader[] {
-  return (Array.isArray(snapshots) ? snapshots : []).map((entry) =>
-    entry !== null && typeof entry === 'object' && 'header' in entry
-      ? (entry as { header: SessionHeader }).header
-      : (entry as SessionHeader),
-  )
+function persistenceEntries(snapshots: readonly unknown[]): PersistenceEntry[] {
+  return (Array.isArray(snapshots) ? snapshots : []).map((entry) => {
+    if (entry !== null && typeof entry === 'object' && 'header' in entry) {
+      const snapshot = entry as {
+        header: SessionHeader
+        sizeBytes?: unknown
+        location?: { path?: unknown }
+      }
+      return {
+        header: snapshot.header,
+        sizeBytes: typeof snapshot.sizeBytes === 'number' ? snapshot.sizeBytes : undefined,
+        locationPath: typeof snapshot.location?.path === 'string' ? snapshot.location.path : undefined,
+      }
+    }
+    return { header: entry as SessionHeader }
+  })
 }
 
 async function listSnapshot(ctx: Context, domain: VaultDomain): Promise<SessionVaultSnapshot> {
-  const headers = persistenceHeaders(await ctx.sessionPersistence.list())
-  const known = new Set<string>(headers.map((header) => String(header.id)))
+  const entries = persistenceEntries(await ctx.sessionPersistence.list())
+  const known = new Set<string>(entries.map((entry) => String(entry.header.id)))
 
   // 会话可能在本进程运行期间被外部删除（手动删目录、其它工具等），只在启动时对账
   // 会让这些孤儿一直残留到下次重启，表现为「归档」计数为 0、归档标记却还剩一堆。
@@ -382,13 +439,18 @@ async function listSnapshot(ctx: Context, domain: VaultDomain): Promise<SessionV
 
   const archived = new Set(ctx.workspaceRegistry.archivedSessionIds.map(String))
   const cache = projectionCache(ctx)?.table('sessions')
-  const rows: SessionVaultRow[] = []
+  const workspaceTitles = buildWorkspaceTitleIndex(ctx)
+  // 优先复用 sessionPersistence.list() 自带的 location.path；只有缺失时才做一次单遍扫描，
+  // 避免对每个会话重复同步遍历整个 sessions 目录树。
+  const fallbackArtifacts = entries.some((entry) => entry.locationPath === undefined)
+    ? indexSessionArtifacts(sessionsRoot())
+    : undefined
 
-  for (const header of headers) {
+  const rows = await mapConcurrent(entries, FS_CONCURRENCY * 2, async ({ header, sizeBytes: hintSize, locationPath }) => {
     const sessionId = String(header.id)
     const record = cache?.get(sessionId)
-    const artifact = locateSessionArtifact(sessionsRoot(), sessionId)
-    let sizeBytes = 0
+    const artifact = locationPath ?? fallbackArtifacts?.get(sessionId)
+    let sizeBytes = hintSize ?? 0
     let updatedAt = record?.identity?.createdAt ?? header.createdAt
     if (artifact !== undefined) {
       try {
@@ -399,7 +461,7 @@ async function listSnapshot(ctx: Context, domain: VaultDomain): Promise<SessionV
         // 列表仍保留条目，便于用户发现损坏或缺失的记录。
       }
     }
-    rows.push({
+    return {
       sessionId,
       title: titleFromCache(record, sessionId),
       cwd: header.cwd,
@@ -408,9 +470,9 @@ async function listSnapshot(ctx: Context, domain: VaultDomain): Promise<SessionV
       archived: archived.has(sessionId),
       running: ctx.agents.get(header.id)?.status === 'running',
       sizeBytes,
-      workspaceTitle: workspaceTitle(ctx, sessionId),
-    })
-  }
+      workspaceTitle: workspaceTitles.get(sessionId),
+    } satisfies SessionVaultRow
+  })
 
   rows.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.sessionId.localeCompare(b.sessionId))
   const trash = [...entriesOf(domain)].sort((a, b) => b.deletedAt - a.deletedAt)
@@ -423,14 +485,6 @@ async function listSnapshot(ctx: Context, domain: VaultDomain): Promise<SessionV
       trash: trash.length,
     },
   }
-}
-
-async function headerById(ctx: Context, sessionId: string): Promise<SessionHeader> {
-  const header = persistenceHeaders(await ctx.sessionPersistence.list()).find((candidate) => String(candidate.id) === sessionId)
-  if (header === undefined) {
-    throw Object.assign(new Error('找不到该会话记录'), { code: 'session-not-found', status: 404 })
-  }
-  return header
 }
 
 let mutationTail: Promise<void> = Promise.resolve()
@@ -470,6 +524,7 @@ async function sweepPurgedTombstones(ctx: Context, domain: VaultDomain): Promise
     try {
       await rm(tombstone.originalPath, { recursive: true, force: true, maxRetries: 3 })
       await setArchived(ctx, tombstone.sessionId, true)
+      notifySessionRemoved(ctx, tombstone.sessionId)
       const cache = projectionCache(ctx)
       if (cache !== undefined) await cache.table('sessions').delete(tombstone.sessionId)
       ctx.logger.warn(`[dsh-session-vault] 已清除迟到的写入器复活副本并重新遮蔽：${tombstone.sessionId}`)
@@ -502,18 +557,26 @@ async function finalizeCommittedPurge(ctx: Context, sessionId: string, stagedPat
   // 等待的 drain+flush，先冲刷可让句柄缓冲清空、materialized 置位，驱逐后的
   // 关闭不再有任何内容可写回原位。
   await flushPersistence(ctx)
-  evictLiveSession(ctx, sessionId)
+  const evicted = evictLiveSession(ctx, sessionId)
   for (const child of await readdir(stagedPath)) {
     await rm(join(stagedPath, child), { recursive: true, force: true, maxRetries: 3 })
   }
 
   // 会话写入器按 header（cwd+id）推导路径且关闭时补落盘：前置冲刷后这里的
-  // 轮询删除的是「已经落地」的副本（确定性），窗口仅兜底吸收残余竞态；
-  // 重试耗尽仍存在时抛错，由调用方保留归档遮蔽走重试路径。
+  // 轮询仅对刚驱逐的 live 会话或原位确实存在残留副本的路径等待复查；
+  // 已在回收站中且未加载到内存的冷会话没有活跃写入器，原位已空则无需死等 700ms。
   if (originalDir !== undefined && isPathInside(sessionsRoot(), originalDir)) {
-    await ensureDirectoryAbsent(originalDir)
+    const originalExisted = existsSync(originalDir)
+    if (originalExisted) {
+      await rm(originalDir, { recursive: true, force: true, maxRetries: 3 })
+    }
+    if (evicted || originalExisted) {
+      await ensureDirectoryAbsent(originalDir)
+    }
   }
 
+  // 冷会话未触发 session/disposed，必须先向客户端广播 api-session/removed 再解绑与取消归档。
+  if (!evicted) notifySessionRemoved(ctx, sessionId)
   for (const workspace of ctx.workspaceRegistry.list()) {
     if (workspace.sessionIds.map(String).includes(sessionId)) {
       await workspace.detachSession(sessionId as SessionId)
@@ -626,85 +689,160 @@ async function reconcileOrphanedState(
   return removed + stale.length
 }
 
-async function moveToTrash(ctx: Context, domain: { global: { get(): unknown; set(value: unknown): Promise<void> } }, sessionId: string): Promise<void> {
+async function trashBatch(ctx: Context, domain: VaultDomain, ids: string[]): Promise<BatchResult> {
+  const result: BatchResult = { succeeded: [], failed: [] }
   const existing = entriesOf(domain)
-  if (existing.some((entry) => entry.sessionId === sessionId)) return
-
-  const header = await headerById(ctx, sessionId)
-  const agent = ctx.agents.get(header.id)
-  if (agent?.status === 'running') {
-    throw Object.assign(new Error('会话正在运行，请先停止该会话后再移入回收站'), {
-      code: 'session-busy',
-      status: 409,
-    })
-  }
-  if (agent !== undefined) {
-    // 只要 Web UI 打开过该会话，进程内就会留下一个空闲 agent 实例，且 DSH 未提供
-    // 单独关闭它的接口。仅凭实例存在就拒绝删除会让会话在正常使用下几乎无法清理，
-    // 因此这里只拦截真正运行中的会话，空闲实例记录日志后放行。
-    ctx.logger.info(`[dsh-session-vault] 会话 ${sessionId} 仍在当前进程中打开但处于空闲状态，继续移入回收站`)
-  }
-
-  const artifact = locateSessionArtifact(sessionsRoot(), sessionId)
-  if (artifact === undefined) {
-    throw Object.assign(new Error('当前持久化后端没有独立会话记录，无法安全移动'), {
-      code: 'artifact-unavailable',
-      status: 501,
-    })
-  }
-  const originalPath = sessionDirectoryFromArtifact(sessionsRoot(), artifact)
-  if (!existsSync(originalPath)) {
-    throw Object.assign(new Error('会话记录目录不存在'), { code: 'artifact-not-found', status: 404 })
-  }
-
+  const existingIds = new Set(existing.map((entry) => entry.sessionId))
+  const persisted = persistenceEntries(await ctx.sessionPersistence.list())
+  const byId = new Map(persisted.map((entry) => [String(entry.header.id), entry]))
+  const fallbackArtifacts = persisted.some((entry) => entry.locationPath === undefined)
+    ? indexSessionArtifacts(sessionsRoot())
+    : undefined
+  const archivedSet = new Set(ctx.workspaceRegistry.archivedSessionIds.map(String))
   const cache = projectionCache(ctx)?.table('sessions')
-  const title = titleFromCache(cache?.get(sessionId), sessionId)
-  const wasArchived = ctx.workspaceRegistry.archivedSessionIds.map(String).includes(sessionId)
-  const trashPath = trashPathFor(sessionId)
-  const entry: TrashEntry = {
-    sessionId,
-    title,
-    cwd: header.cwd,
-    originalPath,
-    trashPath,
-    deletedAt: Date.now(),
-    sizeBytes: await directorySize(originalPath),
-    wasArchived,
+
+  interface PreparedTrash {
+    entry: TrashEntry
+    isLive: boolean
   }
+  const prepared: PreparedTrash[] = []
 
   await mkdir(trashRoot(), { recursive: true })
-  if (existsSync(trashPath)) {
-    throw Object.assign(new Error('回收站中已存在同名目录，请先检查数据'), { code: 'trash-collision', status: 409 })
+
+  for (const sessionId of ids) {
+    if (existingIds.has(sessionId)) {
+      result.succeeded.push(sessionId)
+      continue
+    }
+    try {
+      const persistedEntry = byId.get(sessionId)
+      if (persistedEntry === undefined) {
+        throw Object.assign(new Error('找不到该会话记录'), { code: 'session-not-found', status: 404 })
+      }
+      const { header } = persistedEntry
+      const agent = ctx.agents.get(header.id)
+      if (agent?.status === 'running') {
+        throw Object.assign(new Error('会话正在运行，请先停止该会话后再移入回收站'), {
+          code: 'session-busy',
+          status: 409,
+        })
+      }
+      if (agent !== undefined) {
+        // 只要 Web UI 打开过该会话，进程内就会留下一个空闲 agent 实例，且 DSH 未提供
+        // 单独关闭它的接口。仅凭实例存在就拒绝删除会让会话在正常使用下几乎无法清理，
+        // 因此这里只拦截真正运行中的会话，空闲实例记录日志后放行。
+        ctx.logger.info(`[dsh-session-vault] 会话 ${sessionId} 仍在当前进程中打开但处于空闲状态，继续移入回收站`)
+      }
+      const artifact = persistedEntry.locationPath ?? fallbackArtifacts?.get(sessionId) ?? locateSessionArtifact(sessionsRoot(), sessionId)
+      if (artifact === undefined) {
+        throw Object.assign(new Error('当前持久化后端没有独立会话记录，无法安全移动'), {
+          code: 'artifact-unavailable',
+          status: 501,
+        })
+      }
+      const originalPath = sessionDirectoryFromArtifact(sessionsRoot(), artifact)
+      if (!existsSync(originalPath)) {
+        throw Object.assign(new Error('会话记录目录不存在'), { code: 'artifact-not-found', status: 404 })
+      }
+      const trashPath = trashPathFor(sessionId)
+      if (existsSync(trashPath)) {
+        throw Object.assign(new Error('回收站中已存在同名目录，请先检查数据'), { code: 'trash-collision', status: 409 })
+      }
+      const title = titleFromCache(cache?.get(sessionId), sessionId)
+      const wasArchived = archivedSet.has(sessionId)
+      prepared.push({
+        entry: {
+          sessionId,
+          title,
+          cwd: header.cwd,
+          originalPath,
+          trashPath,
+          deletedAt: Date.now(),
+          sizeBytes: await directorySize(originalPath),
+          wasArchived,
+        },
+        isLive: ctx.sessions.get(header.id) !== undefined,
+      })
+    } catch (error) {
+      const failure = formatFailure(error)
+      result.failed.push({ sessionId, code: failure.code, message: failure.message })
+    }
   }
 
-  // rename 前先冲刷：把写入器的在途事件与未落盘句柄当场冲到原位（随 rename
-  // 一并进回收站）并置 materialized，杜绝回收站期间任意时刻的写回复活。
+  if (prepared.length === 0) return result
+
+  // rename 前统一冲刷一次：把写入器的在途事件与未落盘句柄当场冲到原位并置 materialized，
+  // 杜绝回收站期间任意时刻的写回复活。
   await flushPersistence(ctx)
 
-  let moved = false
-  let archiveChanged = false
-  try {
-    await setArchived(ctx, sessionId, true)
-    archiveChanged = !wasArchived
-    await rename(originalPath, trashPath)
-    moved = true
-    // 会话重新进入插件托管，同名旧墓碑（若有）随之退役，避免巡检误删恢复数据。
-    await saveDomainState(domain, [...existing, entry], purgedOf(domain).filter((tombstone) => tombstone.sessionId !== sessionId))
-    // 写入器的 200ms 批量落盘窗口可能在 rename 后把记录写回原位；尽力清理，
-    // 残留副本交由永久清除的原位守卫兜底（此处失败不影响回收站事务）。
-    try {
-      await ensureDirectoryAbsent(originalPath, { attempts: 3, intervalMs: 250 })
-    } catch (resurrected) {
-      ctx.logger.warn(`[dsh-session-vault] 会话 ${sessionId} 移入回收站后原位出现写入器重建副本，将在永久清除时一并处理`, resurrected)
-    }
-  } catch (error) {
-    if (moved && existsSync(trashPath) && !existsSync(originalPath)) {
-      await mkdir(dirname(originalPath), { recursive: true }).catch(() => {})
-      await rename(trashPath, originalPath).catch(() => {})
-    }
-    if (archiveChanged) await setArchived(ctx, sessionId, false).catch(() => {})
-    throw error
+  interface MovedTrash extends PreparedTrash {
+    archiveChanged: boolean
   }
+  const movedList: MovedTrash[] = []
+
+  for (const item of prepared) {
+    let moved = false
+    let archiveChanged = false
+    try {
+      if (!item.entry.wasArchived) {
+        await setArchived(ctx, item.entry.sessionId, true)
+        archiveChanged = true
+      }
+      await rename(item.entry.originalPath, item.entry.trashPath)
+      moved = true
+      movedList.push({ ...item, archiveChanged })
+    } catch (error) {
+      if (moved && existsSync(item.entry.trashPath) && !existsSync(item.entry.originalPath)) {
+        await mkdir(dirname(item.entry.originalPath), { recursive: true }).catch(() => {})
+        await rename(item.entry.trashPath, item.entry.originalPath).catch(() => {})
+      }
+      if (archiveChanged) await setArchived(ctx, item.entry.sessionId, false).catch(() => {})
+      const failure = formatFailure(error)
+      result.failed.push({ sessionId: item.entry.sessionId, code: failure.code, message: failure.message })
+    }
+  }
+
+  if (movedList.length === 0) return result
+
+  const movedIds = new Set(movedList.map((item) => item.entry.sessionId))
+  try {
+    // 一次性提交全部新回收站条目，并退役同名旧墓碑，避免巡检误删恢复数据。
+    await saveDomainState(
+      domain,
+      [...existing, ...movedList.map((item) => item.entry)],
+      purgedOf(domain).filter((tombstone) => !movedIds.has(tombstone.sessionId)),
+    )
+  } catch (error) {
+    for (const item of movedList) {
+      if (existsSync(item.entry.trashPath) && !existsSync(item.entry.originalPath)) {
+        await mkdir(dirname(item.entry.originalPath), { recursive: true }).catch(() => {})
+        await rename(item.entry.trashPath, item.entry.originalPath).catch(() => {})
+      }
+      if (item.archiveChanged) await setArchived(ctx, item.entry.sessionId, false).catch(() => {})
+      const failure = formatFailure(error)
+      result.failed.push({ sessionId: item.entry.sessionId, code: failure.code, message: failure.message })
+    }
+    return result
+  }
+
+  for (const item of movedList) result.succeeded.push(item.entry.sessionId)
+
+  // 仅对本批中的 live 会话（可能有在途 200ms 批量落盘窗口）共享一次并行原位复查；
+  // 冷会话无打开的写入器，不再为每个会话白白串行空等 500ms。
+  const liveMoved = movedList.filter((item) => item.isLive || existsSync(item.entry.originalPath))
+  if (liveMoved.length > 0) {
+    await Promise.allSettled(liveMoved.map(async (item) => {
+      try {
+        await ensureDirectoryAbsent(item.entry.originalPath, { attempts: 3, intervalMs: 250 })
+      } catch (resurrected) {
+        ctx.logger.warn(
+          `[dsh-session-vault] 会话 ${item.entry.sessionId} 移入回收站后原位出现写入器重建副本，将在永久清除时一并处理`,
+          resurrected,
+        )
+      }
+    }))
+  }
+  return result
 }
 
 async function restoreTrash(ctx: Context, domain: { global: { get(): unknown; set(value: unknown): Promise<void> } }, sessionId: string): Promise<void> {
@@ -737,75 +875,200 @@ async function restoreTrash(ctx: Context, domain: { global: { get(): unknown; se
   }
 }
 
-async function purgeTrash(ctx: Context, domain: { global: { get(): unknown; set(value: unknown): Promise<void> } }, sessionId: string): Promise<void> {
-  const entries = entriesOf(domain)
-  const entry = entries.find((candidate) => candidate.sessionId === sessionId)
-  if (entry === undefined) {
-    throw Object.assign(new Error('回收站中没有该会话'), { code: 'trash-not-found', status: 404 })
-  }
-  assertPurgeIdle(ctx, sessionId)
-  if (!isPathInside(trashRoot(), entry.trashPath)) {
-    throw Object.assign(new Error('回收站记录路径未通过安全校验'), { code: 'unsafe-trash-path', status: 500 })
-  }
-
-  await mkdir(purgingRoot(), { recursive: true })
-  const stagedPath = purgingPathFor(sessionId)
-  if (existsSync(stagedPath)) {
-    throw Object.assign(new Error('待清除区中已存在同名目录，请重启 DSH 让插件自动恢复'), {
-      code: 'purging-collision',
-      status: 409,
-    })
-  }
-
-  let staged = false
-  if (existsSync(entry.trashPath)) {
-    await rename(entry.trashPath, stagedPath)
-    staged = true
-  }
-  try {
-    // 条目删除与墓碑登记放进同一次全局写入：状态要么同时落定、要么同时回滚。
-    // 墓碑保证清除提交后原位再出现的任何副本都会被巡检删除并重新遮蔽。
-    const purgedNext = upsertPurgedTombstone(purgedOf(domain), {
-      sessionId,
-      originalPath: entry.originalPath,
-      purgedAt: Date.now(),
-    })
-    await saveDomainState(domain, entries.filter((candidate) => candidate.sessionId !== sessionId), purgedNext)
-  } catch (error) {
-    if (staged && existsSync(stagedPath) && !existsSync(entry.trashPath)) {
-      await rename(stagedPath, entry.trashPath).catch(() => {})
-    }
-    throw error
-  }
-
-  try {
-    await finalizeCommittedPurge(ctx, sessionId, stagedPath, entry.originalPath)
-  } catch (error) {
-    ctx.logger.warn(`[dsh-session-vault] 会话已从回收站提交清除，但物理清理尚未完成，将在下次启动重试：${sessionId}`, error)
-    throw Object.assign(new Error('会话已提交清除，但剩余清理未完成；请重启 DSH 自动重试', { cause: error }), {
-      code: 'purge-pending', status: 503,
-    })
-  }
-}
-
-async function perform(ctx: Context, domain: { global: { get(): unknown; set(value: unknown): Promise<void> } }, action: BatchAction, ids: string[]): Promise<BatchResult> {
+async function purgeBatch(ctx: Context, domain: VaultDomain, ids: string[]): Promise<BatchResult> {
   const result: BatchResult = { succeeded: [], failed: [] }
+  const entries = entriesOf(domain)
+  const entryById = new Map(entries.map((entry) => [entry.sessionId, entry]))
+  await mkdir(purgingRoot(), { recursive: true })
+
+  interface StagedPurge {
+    entry: TrashEntry
+    stagedPath: string
+    stagedFromTrash: boolean
+  }
+  const stagedList: StagedPurge[] = []
+
+  // 阶段 1：逐条校验并将回收站目录暂存到 purging/（单条失败不阻断整批）。
   for (const sessionId of ids) {
     try {
-      await mutate(async () => {
-        if (action === 'archive') await setArchived(ctx, sessionId, true)
-        else if (action === 'unarchive') await setArchived(ctx, sessionId, false)
-        else if (action === 'trash') await moveToTrash(ctx, domain, sessionId)
-        else if (action === 'restore') await restoreTrash(ctx, domain, sessionId)
-        else await purgeTrash(ctx, domain, sessionId)
-      })
-      result.succeeded.push(sessionId)
+      const entry = entryById.get(sessionId)
+      if (entry === undefined) {
+        throw Object.assign(new Error('回收站中没有该会话'), { code: 'trash-not-found', status: 404 })
+      }
+      assertPurgeIdle(ctx, sessionId)
+      if (!isPathInside(trashRoot(), entry.trashPath)) {
+        throw Object.assign(new Error('回收站记录路径未通过安全校验'), { code: 'unsafe-trash-path', status: 500 })
+      }
+      const stagedPath = purgingPathFor(sessionId)
+      if (!isPathInside(purgingRoot(), stagedPath)) {
+        throw Object.assign(new Error('待清除目录未通过安全校验'), { code: 'unsafe-purging-path', status: 500 })
+      }
+      if (existsSync(stagedPath)) {
+        throw Object.assign(new Error('待清除区中已存在同名目录，请重启 DSH 让插件自动恢复'), {
+          code: 'purging-collision',
+          status: 409,
+        })
+      }
+      let stagedFromTrash = false
+      if (existsSync(entry.trashPath)) {
+        await rename(entry.trashPath, stagedPath)
+        stagedFromTrash = true
+      }
+      stagedList.push({ entry, stagedPath, stagedFromTrash })
     } catch (error) {
       const failure = formatFailure(error)
       result.failed.push({ sessionId, code: failure.code, message: failure.message })
     }
   }
+
+  if (stagedList.length === 0) return result
+
+  // 阶段 2：将全部条目删除与墓碑登记放进同一次全局写入，减少 N 次磁盘写为 1 次。
+  const now = Date.now()
+  const committedIds = new Set(stagedList.map((item) => item.entry.sessionId))
+  let purgedNext = purgedOf(domain)
+  for (const item of stagedList) {
+    purgedNext = upsertPurgedTombstone(purgedNext, {
+      sessionId: item.entry.sessionId,
+      originalPath: item.entry.originalPath,
+      purgedAt: now,
+    })
+  }
+  try {
+    await saveDomainState(
+      domain,
+      entries.filter((candidate) => !committedIds.has(candidate.sessionId)),
+      purgedNext,
+    )
+  } catch (error) {
+    for (const item of stagedList) {
+      if (item.stagedFromTrash && existsSync(item.stagedPath) && !existsSync(item.entry.trashPath)) {
+        await rename(item.stagedPath, item.entry.trashPath).catch(() => {})
+      }
+      const failure = formatFailure(error)
+      result.failed.push({ sessionId: item.entry.sessionId, code: failure.code, message: failure.message })
+    }
+    return result
+  }
+
+  // 阶段 3：整批前置冲刷一次持久化写入句柄，然后逐条驱逐内存会话并并发删除磁盘内容。
+  await flushPersistence(ctx)
+
+  interface EvictedPurge extends StagedPurge {
+    evicted: boolean
+    needsGuard: boolean
+  }
+  const evictedList: EvictedPurge[] = []
+  const markPurgePending = (sessionId: string, error: unknown): void => {
+    ctx.logger.warn(`[dsh-session-vault] 会话已从回收站提交清除，但物理清理尚未完成，将在下次启动重试：${sessionId}`, error)
+    result.failed.push({
+      sessionId,
+      code: 'purge-pending',
+      message: '会话已提交清除，但剩余清理未完成；请重启 DSH 自动重试',
+    })
+  }
+
+  for (const item of stagedList) {
+    const sessionId = item.entry.sessionId
+    try {
+      // 保留空的隔离目录作为崩溃/失败重试标记，直到文件、工作区和缓存全部处理完成。
+      await mkdir(item.stagedPath, { recursive: true })
+      const evicted = evictLiveSession(ctx, sessionId)
+      evictedList.push({ ...item, evicted, needsGuard: evicted })
+    } catch (error) {
+      markPurgePending(sessionId, error)
+    }
+  }
+
+  const diskCleared: EvictedPurge[] = []
+  await mapConcurrent(evictedList, FS_CONCURRENCY, async (item) => {
+    const sessionId = item.entry.sessionId
+    try {
+      for (const child of await readdir(item.stagedPath)) {
+        await rm(join(item.stagedPath, child), { recursive: true, force: true, maxRetries: 3 })
+      }
+      const originalDir = item.entry.originalPath
+      if (isPathInside(sessionsRoot(), originalDir) && existsSync(originalDir)) {
+        await rm(originalDir, { recursive: true, force: true, maxRetries: 3 })
+        item.needsGuard = true
+      }
+      diskCleared.push(item)
+    } catch (error) {
+      markPurgePending(sessionId, error)
+    }
+  })
+
+  // 阶段 4：合并为单次并行原位复查窗口（O(1) 耗时）。
+  // 仅刚驱逐的 live 会话或原位确实出现过残留目录的会话需要观察窗口；纯冷会话原位已空，0ms 通过。
+  const guardedItems = diskCleared.filter((item) => item.needsGuard && isPathInside(sessionsRoot(), item.entry.originalPath))
+  const guardFailedIds = new Set<string>()
+  if (guardedItems.length > 0) {
+    await Promise.all(guardedItems.map(async (item) => {
+      try {
+        await ensureDirectoryAbsent(item.entry.originalPath)
+      } catch (error) {
+        guardFailedIds.add(item.entry.sessionId)
+        markPurgePending(item.entry.sessionId, error)
+      }
+    }))
+  }
+
+  // 阶段 5：先广播移除通知（防止客户端冷会话掉进「未分组」），再解绑工作区、解除归档、清缓存与占位目录。
+  const workspaces = ctx.workspaceRegistry.list()
+  const workspacesBySession = new Map<string, typeof workspaces>()
+  for (const workspace of workspaces) {
+    for (const id of workspace.sessionIds) {
+      const key = String(id)
+      const list = workspacesBySession.get(key)
+      if (list === undefined) workspacesBySession.set(key, [workspace])
+      else list.push(workspace)
+    }
+  }
+  const cache = projectionCache(ctx)?.table('sessions')
+  const orderedReady = diskCleared.filter((item) => !guardFailedIds.has(item.entry.sessionId))
+  const orderIndex = new Map(ids.map((id, index) => [id, index]))
+  orderedReady.sort((a, b) => (orderIndex.get(a.entry.sessionId) ?? 0) - (orderIndex.get(b.entry.sessionId) ?? 0))
+
+  for (const item of orderedReady) {
+    const sessionId = item.entry.sessionId
+    try {
+      if (!item.evicted) notifySessionRemoved(ctx, sessionId)
+      const owners = workspacesBySession.get(sessionId)
+      if (owners !== undefined) {
+        for (const workspace of owners) {
+          await workspace.detachSession(sessionId as SessionId)
+        }
+      }
+      await setArchived(ctx, sessionId, false)
+      if (cache !== undefined) await cache.delete(sessionId)
+      await rm(item.stagedPath, { recursive: true, force: true, maxRetries: 3 })
+      result.succeeded.push(sessionId)
+    } catch (error) {
+      markPurgePending(sessionId, error)
+    }
+  }
   return result
+}
+
+async function perform(ctx: Context, domain: VaultDomain, action: BatchAction, ids: string[]): Promise<BatchResult> {
+  // 整批操作放进同一次 mutate 临界区，避免批量执行期间外部 snapshot 请求逐条插队全盘扫描。
+  return mutate(async () => {
+    if (action === 'purge') return purgeBatch(ctx, domain, ids)
+    if (action === 'trash') return trashBatch(ctx, domain, ids)
+    const result: BatchResult = { succeeded: [], failed: [] }
+    for (const sessionId of ids) {
+      try {
+        if (action === 'archive') await setArchived(ctx, sessionId, true)
+        else if (action === 'unarchive') await setArchived(ctx, sessionId, false)
+        else await restoreTrash(ctx, domain, sessionId)
+        result.succeeded.push(sessionId)
+      } catch (error) {
+        const failure = formatFailure(error)
+        result.failed.push({ sessionId, code: failure.code, message: failure.message })
+      }
+    }
+    return result
+  })
 }
 
 export async function apply(ctx: Context): Promise<() => Promise<void>> {
@@ -813,8 +1076,8 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
   await mkdir(trashRoot(), { recursive: true })
   await reconcilePendingPurges(ctx, domain)
   try {
-    const headers = persistenceHeaders(await ctx.sessionPersistence.list())
-    await reconcileOrphanedState(ctx, new Set<string>(headers.map((header) => String(header.id))), domain)
+    const entries = persistenceEntries(await ctx.sessionPersistence.list())
+    await reconcileOrphanedState(ctx, new Set<string>(entries.map((entry) => String(entry.header.id))), domain)
   } catch (error) {
     // 对账属于尽力而为的清理：读不到会话列表或当前 DSH 未暴露状态原语时保持原样，
     // 留待下次读取快照或下次启动时重试，绝不因此让插件加载失败。

@@ -109,7 +109,7 @@ window.__ModuleLoader__.load({
       teamLabel: "新会话默认开启智能体团队",
       teamWarn: "开启后新会话会写入 team/mode 事件，旧版 DSH 无法读取这些会话",
       carryLabel: "换模型时保持思考档位",
-      carryHint: "只在目标模型有同名档位时补一次，补不上就放弃、不再重试。",
+      carryHint: "未锁定默认思考等级的模型，切过去时尽量沿用上一档；已锁定默认档位的模型按该模型默认档位切换。",
       taskFirstLabel: "团队任务先行提示",
       taskFirstHint: "开启后，团队模式下的会话会多一段系统提示词：派活前先建任务，看到空板就报告而不是继续猜。它会改变提示词前缀，走指纹敏感中转站时请自行评估。",
       capsSettings: "宿主缺少 settings 服务，模型高级字段暂时不可用",
@@ -227,6 +227,17 @@ window.__ModuleLoader__.load({
       modelRenameWarn: "改名会断开历史会话里的旧选择",
       modelUpdated: "已更新 {id}",
       defaultsMigrated: "插件默认里指向旧 id 的选择也一并改了",
+      modelEffortPruned: "原默认档位 {effort} 已不再支持，已恢复继承供应商默认",
+      modelDefaultEffortLabel: "默认思考等级",
+      modelDefaultEffortShort: "默认档",
+      inheritProviderDefault: "继承供应商默认（{effort}）",
+      inheritProviderUnset: "继承供应商默认（未设置）",
+      modelEffortLockLabel: "切换时强制套用（锁定）",
+      modelEffortLockHint: "勾选后，切到此模型时固定使用该档位，优先于「换模型时保持思考档位」；取消则仅在上一档不兼容时兜底。",
+      modelEffortFallbackTag: "仅兜底",
+      modelEffortIncompatibleWarn: "不支持供应商默认 {effort}，未设时易落到 Default",
+      modelEffortSaved: "已设置 {id} 的默认思考等级：{effort}",
+      modelEffortCleared: "已恢复 {id} 继承供应商默认",
       providerUpdated: "已更新 {route} 的身份字段",
       reachable: "连通，{count} 个模型",
       keyKeepHint: "留空 = 不改密钥",
@@ -292,7 +303,7 @@ window.__ModuleLoader__.load({
       teamLabel: "Enable agent teams for new sessions",
       teamWarn: "New sessions then carry team/mode events, and older DSH versions cannot read those sessions",
       carryLabel: "Keep the thinking tier across model switches",
-      carryHint: "Restored once per switch, only when the target model has the same tier; failures are dropped.",
+      carryHint: "Applies to models without a locked default tier; models with a locked default tier switch to their configured default.",
       taskFirstLabel: "Team task-first hint",
       taskFirstHint: "Adds one system-prompt section to team-enabled sessions: create the task before delegating, and report an empty board instead of guessing. It changes the prompt prefix, so judge it yourself on fingerprint-sensitive gateways.",
       capsSettings: "The host has no settings service, so these fields are unavailable",
@@ -410,6 +421,17 @@ window.__ModuleLoader__.load({
       modelRenameWarn: "Renaming breaks the old choice recorded in past sessions",
       modelUpdated: "Updated {id}",
       defaultsMigrated: "The plugin default that pointed at the old id was updated too",
+      modelEffortPruned: "Previous default tier {effort} is no longer supported and has been reset to inherit provider default",
+      modelDefaultEffortLabel: "Default thinking tier",
+      modelDefaultEffortShort: "Default tier",
+      inheritProviderDefault: "Inherit provider ({effort})",
+      inheritProviderUnset: "Inherit provider (unset)",
+      modelEffortLockLabel: "Enforce on switch (lock)",
+      modelEffortLockHint: "When checked, switching to this model always applies this tier, taking precedence over \"Keep the thinking tier\"; uncheck to use only as fallback.",
+      modelEffortFallbackTag: "Fallback only",
+      modelEffortIncompatibleWarn: "Provider default {effort} unsupported — may fall back to Default",
+      modelEffortSaved: "Set default tier for {id}: {effort}",
+      modelEffortCleared: "Reset {id} to inherit provider default",
       providerUpdated: "Updated the identity fields of {route}",
       reachable: "Reachable, {count} model(s)",
       keyKeepHint: "Leave blank to keep the current key",
@@ -453,6 +475,7 @@ window.__ModuleLoader__.load({
 .mt-field{display:flex;flex-direction:column;gap:4px;min-width:0}
 .mt-label{font-size:12px;color:var(--dsw-alias-label-secondary)}
 .mt-input,.mt-select{font:inherit;font-size:12px;color:inherit;background:var(--dsw-alias-bg-l2);border:1px solid var(--dsw-alias-border-l2);border-radius:6px;padding:5px 8px;width:100%;box-sizing:border-box}
+.mt-select-compact{width:auto;min-width:128px;max-width:210px;padding:2px 6px;font-size:11px;line-height:18px}
 .mt-input:disabled{opacity:.6}
 .mt-button{font:inherit;font-size:12px;cursor:pointer;border-radius:6px;padding:5px 12px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-l2);color:inherit}
 .mt-button[data-primary=true]{background:var(--dsw-alias-button-primary-fill,var(--dsw-alias-state-business-primary));border-color:transparent;color:var(--dsw-alias-label-primary-foreground,#fff)}
@@ -485,7 +508,8 @@ window.__ModuleLoader__.load({
 .mt-provider-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .mt-provider-name{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary)}
 .mt-hint-inline{font-size:11px;margin:0;color:var(--dsw-alias-label-tertiary)}
-.mt-model-line{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dsw-alias-label-secondary);padding-left:10px;border-left:2px solid var(--dsw-alias-border-l2)}
+.mt-model-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--dsw-alias-label-secondary);padding-left:10px;border-left:2px solid var(--dsw-alias-border-l2)}
+.mt-model-effort-box{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .mt-provider-form,.mt-model-form{display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-l2)}
 .mt-model-form-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .mt-levels{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
@@ -584,6 +608,22 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /** 模型行内嵌的紧凑下拉框：不占整行，用于一键切每个模型的默认思考等级。 */
+    function CompactSelect({ value, onChange, options, disabled, ariaLabel, title }) {
+      return h(
+        "select",
+        {
+          className: "mt-select mt-select-compact",
+          value,
+          disabled: disabled === true,
+          "aria-label": ariaLabel ?? undefined,
+          title: title ?? undefined,
+          onChange: (event) => onChange(event.target.value),
+        },
+        options.map((option) => h("option", { key: option.value, value: option.value }, option.label)),
+      );
+    }
+
     function Check({ checked, onChange, label, disabled }) {
       return h(
         "label",
@@ -628,6 +668,82 @@ window.__ModuleLoader__.load({
       if (payload === null || typeof payload !== "object") return {};
       const inner = payload.state;
       return inner !== null && typeof inner === "object" ? inner : {};
+    }
+
+    /** 从插件状态（或 /state 信封）里读取指定模型的默认思考等级规则；未配置返回 null。 */
+    function modelEffortOf(stateOrEnvelope, route, modelId) {
+      const plugin = stateOrEnvelope !== null && typeof stateOrEnvelope === "object" && stateOrEnvelope.state !== undefined
+        ? payloadState(stateOrEnvelope)
+        : (stateOrEnvelope ?? {});
+      const map = plugin.modelEfforts;
+      if (map === null || typeof map !== "object") return null;
+      const bucket = map[route];
+      if (bucket === null || typeof bucket !== "object") return null;
+      const rule = bucket[modelId];
+      if (rule === null || typeof rule !== "object" || typeof rule.effort !== "string" || rule.effort.trim() === "") return null;
+      return { effort: rule.effort.trim(), locked: rule.locked !== false };
+    }
+
+    /** 取一条供应商配置的默认思考档位（`fields.reasoning`）；未设返回 null。 */
+    function providerDefaultEffort(provider) {
+      const raw = provider !== null && typeof provider === "object" && provider.fields !== null && typeof provider.fields === "object"
+        ? provider.fields.reasoning
+        : null;
+      return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : null;
+    }
+
+    /**
+     * 单个模型可选作「默认思考等级」的档位列表：
+     * - `reasoningEfforts === false` → 不推理，返回空数组；
+     * - `reasoningEfforts` 是对象 → 只列它声明过的键（按 allLevels 排序，再附带额外键）；
+     * - 缺失（目录模型未显式声明）→ 退回 allLevels。
+     */
+    function supportedLevelsForModel(model, allLevels) {
+      const base = Array.isArray(allLevels) && allLevels.length > 0 ? allLevels : ALL_LEVELS;
+      if (model === null || typeof model !== "object") return base;
+      if (model.reasoningEfforts === false) return [];
+      if (model.reasoningEfforts !== null && typeof model.reasoningEfforts === "object") {
+        const keys = Object.keys(model.reasoningEfforts);
+        const ordered = base.filter((level) => keys.includes(level));
+        for (const key of keys) if (!ordered.includes(key)) ordered.push(key);
+        return ordered;
+      }
+      return base;
+    }
+
+    /**
+     * 构造模型默认思考等级的下拉选项：第一项永远是「继承供应商默认」，后面跟着该模型支持的档位。
+     */
+    function modelEffortOptions(levels, currentEffort, providerDefault, t) {
+      const inheritLabel = providerDefault !== null && providerDefault !== undefined && providerDefault !== ""
+        ? t("inheritProviderDefault").replace("{effort}", providerDefault)
+        : t("inheritProviderUnset");
+      const options = [{ value: "", label: inheritLabel }];
+      const seen = {};
+      for (const level of levels) {
+        if (seen[level] === true) continue;
+        seen[level] = true;
+        options.push({ value: level, label: level });
+      }
+      if (typeof currentEffort === "string" && currentEffort !== "" && seen[currentEffort] !== true) {
+        options.push({ value: currentEffort, label: currentEffort });
+      }
+      return options;
+    }
+
+    /**
+     * 判断一个模型是否会在切换时因「不支持供应商默认档位」而落到 Default：
+     * 仅当未设模型默认档位、供应商配了默认档位、且模型显式声明了不包含该档位的集合时返回该档位名。
+     */
+    function modelEffortFallbackWarn(provider, model, rule) {
+      if (rule !== null && rule !== undefined) return null;
+      const inherited = providerDefaultEffort(provider);
+      if (inherited === null) return null;
+      if (model === null || typeof model !== "object") return null;
+      if (model.reasoningEfforts === false || model.reasoningEfforts === null || typeof model.reasoningEfforts !== "object") {
+        return null;
+      }
+      return Object.prototype.hasOwnProperty.call(model.reasoningEfforts, inherited) ? null : inherited;
     }
 
     function labelForProvider(provider) {
@@ -1521,7 +1637,16 @@ window.__ModuleLoader__.load({
     function emptyModelForm(efforts) {
       const levels = {};
       for (const level of Object.keys(efforts ?? {})) levels[level] = true;
-      return { id: "", name: "", cw: "", mt: "", input: { text: true, image: false }, levels: levels };
+      return {
+        id: "",
+        name: "",
+        cw: "",
+        mt: "",
+        input: { text: true, image: false },
+        levels: levels,
+        defaultEffort: "",
+        effortLocked: true,
+      };
     }
 
     /** 勾选的档位 → reasoningEfforts；没有任何非 off 档时返回 undefined（= 不声明）。 */
@@ -1573,7 +1698,7 @@ window.__ModuleLoader__.load({
      * 用户没动档位时 payload 里不会带这个键，宿主按「原字段 + 新值」合并，原样保留。
      * 对象形态另外把每档的参数值记进 `wire`：编辑保存时沿用，不会把高级字段里手写的写法改写掉。
      */
-    function modelFormFromModel(model) {
+    function modelFormFromModel(model, modelEffort) {
       const levels = {};
       const wire = {};
       if (model.reasoningEfforts !== null && typeof model.reasoningEfforts === "object") {
@@ -1597,6 +1722,10 @@ window.__ModuleLoader__.load({
         input,
         levels,
         wire,
+        defaultEffort: modelEffort !== null && modelEffort !== undefined && typeof modelEffort.effort === "string"
+          ? modelEffort.effort
+          : "",
+        effortLocked: modelEffort !== null && modelEffort !== undefined ? modelEffort.locked !== false : true,
       };
     }
 
@@ -1725,9 +1854,26 @@ window.__ModuleLoader__.load({
      * `title` 换掉表头那句「模型 N」，`idHint` 是 id 输入框下面那行小字（改名警告只编辑才需要）。
      */
     function ModelFormRow(props) {
-      const { t, row, index, onChange, onRemove, canRemove, levelChoices, title, idHint } = props;
+      const { t, row, index, onChange, onRemove, canRemove, levelChoices, title, idHint, providerDefault } = props;
       const choices = Array.isArray(levelChoices) && levelChoices.length > 0 ? levelChoices : ALL_LEVELS;
       const set = (patch) => onChange({ ...row, ...patch });
+      const checkedLevels = choices.filter((level) => row.levels[level] === true);
+      const defaultChoices = checkedLevels.length > 0 ? checkedLevels : choices;
+      const currentDefault = typeof row.defaultEffort === "string" ? row.defaultEffort : "";
+      const locked = row.effortLocked !== false;
+      const toggleLevel = (level, checked) => {
+        const nextLevels = { ...row.levels, [level]: checked };
+        // 取消勾选当前被选为「模型默认思考等级」的档位时，自动回落到继承供应商默认，避免留下非法选择。
+        const nextDefault = checked !== true && currentDefault === level ? "" : currentDefault;
+        set({ levels: nextLevels, defaultEffort: nextDefault });
+      };
+      const changeDefaultEffort = (value) => {
+        set({
+          defaultEffort: value,
+          // 从「继承」切到显式档位时默认打开锁定（符合直觉：设了默认档就是想切过去时用它）。
+          effortLocked: value === "" ? true : (currentDefault === "" ? true : locked),
+        });
+      };
       return h(
         "div",
         { className: "mt-model-form" },
@@ -1774,9 +1920,32 @@ window.__ModuleLoader__.load({
               key: level,
               checked: row.levels[level] === true,
               label: level,
-              onChange: (checked) => set({ levels: { ...row.levels, [level]: checked } }),
+              onChange: (checked) => toggleLevel(level, checked),
             }),
           ),
+        ),
+        h(
+          "div",
+          { className: "mt-sub" },
+          h(
+            "div",
+            { className: "mt-model-effort-box" },
+            h("span", { className: "mt-label" }, t("modelDefaultEffortLabel")),
+            h(CompactSelect, {
+              value: currentDefault,
+              options: modelEffortOptions(defaultChoices, currentDefault, providerDefault ?? null, t),
+              ariaLabel: t("modelDefaultEffortLabel"),
+              onChange: changeDefaultEffort,
+            }),
+            currentDefault === ""
+              ? null
+              : h(Check, {
+                  checked: locked,
+                  label: t("modelEffortLockLabel"),
+                  onChange: (checked) => set({ effortLocked: checked }),
+                }),
+          ),
+          currentDefault === "" ? null : h("p", { className: "mt-hint" }, t("modelEffortLockHint")),
         ),
       );
     }
@@ -1787,8 +1956,12 @@ window.__ModuleLoader__.load({
      * （显式 models 换数组元素、目录路由搬 override 键，并顺手迁移插件默认里的旧引用）。
      */
     function EditModelForm(props) {
-      const { t, provider, model, index, levels, revision, onSaved, onCancel } = props;
-      const [row, setRow] = useState(() => modelFormFromModel(model));
+      const { t, provider, model, index, levels, revision, modelEffort, onState, onSaved, onCancel } = props;
+      const initialEffort = modelEffort !== null && modelEffort !== undefined && typeof modelEffort.effort === "string"
+        ? modelEffort.effort
+        : "";
+      const initialLocked = modelEffort !== null && modelEffort !== undefined ? modelEffort.locked !== false : true;
+      const [row, setRow] = useState(() => modelFormFromModel(model, modelEffort));
       const [saving, setSaving] = useState(false);
       const [localFailure, setLocalFailure] = useState(null);
 
@@ -1798,11 +1971,44 @@ window.__ModuleLoader__.load({
           setLocalFailure(t("needsModels"));
           return;
         }
+        const baseline = modelPayloadFromForm(modelFormFromModel(model, modelEffort));
+        const modelDirty = JSON.stringify(body.model) !== JSON.stringify(baseline);
+        const nextEffort = typeof row.defaultEffort === "string" ? row.defaultEffort : "";
+        const nextLocked = row.effortLocked !== false;
+        const effortDirty = nextEffort !== initialEffort || (nextEffort !== "" && nextLocked !== initialLocked);
         setLocalFailure(null);
         setSaving(true);
         void (async () => {
           try {
-            const payload = await call("/model", { method: "POST", body: JSON.stringify(body) });
+            let payload = null;
+            // 只改了模型默认思考等级、没改 llm-pi-ai 字段时：只写插件状态，不碰 cordis.patch.yml。
+            if (effortDirty && !modelDirty) {
+              const effortPayload = await call("/model-effort", {
+                method: "POST",
+                body: JSON.stringify({
+                  route: provider.id,
+                  modelId: model.id,
+                  effort: nextEffort === "" ? null : nextEffort,
+                  locked: nextLocked,
+                }),
+              });
+              if (typeof onState === "function" && effortPayload.state !== undefined) onState(effortPayload.state);
+              onSaved({ ok: true, effortOnly: true, effort: nextEffort === "" ? null : nextEffort }, model.id);
+              return;
+            }
+            payload = await call("/model", { method: "POST", body: JSON.stringify(body) });
+            if (effortDirty) {
+              const effortPayload = await call("/model-effort", {
+                method: "POST",
+                body: JSON.stringify({
+                  route: provider.id,
+                  modelId: body.model.id,
+                  effort: nextEffort === "" ? null : nextEffort,
+                  locked: nextLocked,
+                }),
+              });
+              if (typeof onState === "function" && effortPayload.state !== undefined) onState(effortPayload.state);
+            }
             // 成功后本表单会被父级收起（父级负责重载 + 提示），这里不再动 saving。
             onSaved(payload, body.model.id);
           } catch (error) {
@@ -1823,6 +2029,7 @@ window.__ModuleLoader__.load({
           title: t("edit") + "：" + row.id,
           idHint: t("modelRenameWarn"),
           levelChoices: levels,
+          providerDefault: providerDefaultEffort(provider),
           onChange: setRow,
           canRemove: false,
           onRemove: null,
@@ -2048,6 +2255,21 @@ window.__ModuleLoader__.load({
               models: models,
             }),
           });
+          // 顺带把新建表单里各模型行填写的「默认思考等级」写入插件状态。
+          for (const row of form.models) {
+            const id = row.id.trim();
+            const effort = typeof row.defaultEffort === "string" ? row.defaultEffort.trim() : "";
+            if (id === "" || effort === "") continue;
+            await call("/model-effort", {
+              method: "POST",
+              body: JSON.stringify({
+                route: payload.route,
+                modelId: id,
+                effort: effort,
+                locked: row.effortLocked !== false,
+              }),
+            });
+          }
           onClose(payload.credential !== null && payload.credential !== undefined && payload.credential.ok !== true
             ? payload.credential.message
             : t("created").replace("{route}", payload.route));
@@ -2137,7 +2359,7 @@ window.__ModuleLoader__.load({
      * 用户不用记「我刚才那步是什么」。逐字段的精修（compat / 提供商默认值）仍归下一块。
      */
     function ProvidersBlock(props) {
-      const { t, state, providers, providersError, onReload } = props;
+      const { t, state, providers, providersError, onReload, onState } = props;
       const [creating, setCreating] = useState(false);
       const [busy, setBusy] = useState(false);
       const [failure, setFailure] = useState(null);
@@ -2145,6 +2367,7 @@ window.__ModuleLoader__.load({
       const [addTarget, setAddTarget] = useState(null);
       const [deleting, setDeleting] = useState(null);
       const [undoing, setUndoing] = useState(false);
+      const [effortSaving, setEffortSaving] = useState(null);
       // 两处就地编辑各自只允许开一个：模型行按 `{route, modelId}` 记，供应商头按 route 记。
       // 三个瞬时态（加模型 / 删供应商 / 编辑）互斥，避免同一片区域叠出两张表单。
       const [editingModel, setEditingModel] = useState(null);
@@ -2204,9 +2427,52 @@ window.__ModuleLoader__.load({
             method: "POST",
             body: JSON.stringify({ route: route, revision: revision, model: modelPayloadFromForm(row) }),
           });
+          const effort = typeof row.defaultEffort === "string" ? row.defaultEffort.trim() : "";
+          if (effort !== "") {
+            await call("/model-effort", {
+              method: "POST",
+              body: JSON.stringify({
+                route: route,
+                modelId: payload.model.id,
+                effort: effort,
+                locked: row.effortLocked !== false,
+              }),
+            });
+          }
           setAddTarget(null);
           setNotice(t("modelAdded").replace("{id}", payload.model.id));
         });
+      };
+
+      /** 模型行旁边的紧凑下拉框：一键切换该模型的默认思考等级（只写插件状态，不触碰 cordis.patch.yml）。 */
+      const quickSetModelEffort = (route, modelId, value, existingRule) => {
+        const key = route + "::" + modelId;
+        setEffortSaving(key);
+        setFailure(null);
+        setNotice(null);
+        void (async () => {
+          try {
+            const nextEffort = value === "" ? null : value;
+            // 原先已经配置过规则时保留它的锁定标记；从「继承」切到具体档位时默认锁定。
+            const locked = existingRule !== null && existingRule !== undefined ? existingRule.locked !== false : true;
+            const payload = await call("/model-effort", {
+              method: "POST",
+              body: JSON.stringify({ route: route, modelId: modelId, effort: nextEffort, locked: locked }),
+            });
+            if (typeof onState === "function" && payload.state !== undefined) {
+              onState(payload.state);
+            } else {
+              await onReload();
+            }
+            setNotice(nextEffort === null
+              ? t("modelEffortCleared").replace("{id}", modelId)
+              : t("modelEffortSaved").replace("{id}", modelId).replace("{effort}", nextEffort));
+          } catch (error) {
+            setFailure(error.message);
+          } finally {
+            setEffortSaving(null);
+          }
+        })();
       };
 
       const submitDelete = (route) => {
@@ -2223,11 +2489,21 @@ window.__ModuleLoader__.load({
       /** 模型行编辑成功：收起表单 → 重载（id 可能变了）→ 提示新 id；改名还多一句默认迁移。 */
       const savedModel = (payload, nextId) => {
         setEditingModel(null);
+        if (payload !== null && payload !== undefined && payload.effortOnly === true) {
+          setNotice(payload.effort === null
+            ? t("modelEffortCleared").replace("{id}", nextId)
+            : t("modelEffortSaved").replace("{id}", nextId).replace("{effort}", payload.effort));
+          return;
+        }
         void onReload();
-        setNotice(
-          t("modelUpdated").replace("{id}", nextId)
-            + (payload !== null && payload !== undefined && payload.defaultsMigrated === true ? "；" + t("defaultsMigrated") : ""),
-        );
+        const notes = [t("modelUpdated").replace("{id}", nextId)];
+        if (payload !== null && payload !== undefined && payload.defaultsMigrated === true) {
+          notes.push(t("defaultsMigrated"));
+        }
+        if (payload !== null && payload !== undefined && typeof payload.modelEffortPruned === "string" && payload.modelEffortPruned !== "") {
+          notes.push(t("modelEffortPruned").replace("{effort}", payload.modelEffortPruned));
+        }
+        setNotice(notes.join("；"));
       };
 
       /** 供应商头编辑成功：收起表单 → 重载；凭据没存下来时显示宿主那句话（供应商本身已改好）。 */
@@ -2345,6 +2621,11 @@ window.__ModuleLoader__.load({
               : null,
             (provider.models ?? EMPTY).map((model) => {
               const open = editingModel !== null && editingModel.route === provider.id && editingModel.modelId === model.id;
+              const rule = modelEffortOf(state, provider.id, model.id);
+              const inherited = providerDefaultEffort(provider);
+              const modelLevels = supportedLevelsForModel(model, levels);
+              const incompatible = modelEffortFallbackWarn(provider, model, rule);
+              const savingThisEffort = effortSaving === provider.id + "::" + model.id;
               const line = h(
                 "div",
                 { key: model.id + "-line", className: "mt-model-line" },
@@ -2352,6 +2633,20 @@ window.__ModuleLoader__.load({
                 model.reasoningEfforts === undefined || model.reasoningEfforts === null
                   ? h(Tag, null, t("tagInherited"))
                   : h("span", { className: "mt-hint-inline" }, Object.keys(model.reasoningEfforts).join(" / ")),
+                modelLevels.length === 0
+                  ? null
+                  : h(CompactSelect, {
+                      value: rule === null ? "" : rule.effort,
+                      options: modelEffortOptions(modelLevels, rule === null ? "" : rule.effort, inherited, t),
+                      disabled: busy || savingThisEffort,
+                      ariaLabel: t("modelDefaultEffortLabel") + "：" + model.id,
+                      title: t("modelDefaultEffortLabel"),
+                      onChange: (value) => quickSetModelEffort(provider.id, model.id, value, rule),
+                    }),
+                rule !== null && rule.locked === false ? h(Tag, null, t("modelEffortFallbackTag")) : null,
+                incompatible === null
+                  ? null
+                  : h(Tag, { kind: "warn" }, t("modelEffortIncompatibleWarn").replace("{effort}", incompatible)),
                 h(Button, {
                   disabled: busy,
                   onClick: () => {
@@ -2376,6 +2671,8 @@ window.__ModuleLoader__.load({
                   index: (provider.models ?? EMPTY).indexOf(model),
                   levels: levels,
                   revision: revision,
+                  modelEffort: rule,
+                  onState: onState,
                   onSaved: (payload, nextId) => savedModel(payload, nextId),
                   onCancel: () => setEditingModel(null),
                 }),
@@ -2392,6 +2689,7 @@ window.__ModuleLoader__.load({
                       row: addTarget.row,
                       index: provider.models.length,
                       levelChoices: levels,
+                      providerDefault: providerDefaultEffort(provider),
                       onChange: (next) => setAddTarget({ route: provider.id, row: next }),
                       onRemove: () => setAddTarget(null),
                       canRemove: true,
@@ -2637,6 +2935,7 @@ window.__ModuleLoader__.load({
               providers,
               providersError,
               onReload: reload,
+              onState: applyPluginState,
             }),
           ),
             h(Section,
@@ -2775,6 +3074,11 @@ window.__ModuleLoader__.load({
     exports.__internals = {
       payloadState: payloadState,
       call: call,
+      modelEffortOf: modelEffortOf,
+      providerDefaultEffort: providerDefaultEffort,
+      supportedLevelsForModel: supportedLevelsForModel,
+      modelEffortOptions: modelEffortOptions,
+      modelEffortFallbackWarn: modelEffortFallbackWarn,
       modelFormFromModel: modelFormFromModel,
       modelEditBody: modelEditBody,
       providerEditFields: providerEditFields,

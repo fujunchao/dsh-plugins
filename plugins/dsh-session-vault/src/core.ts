@@ -128,6 +128,46 @@ export function locateSessionArtifact(sessionsRoot: string, sessionId: string): 
   return undefined
 }
 
+/**
+ * 一次性扫描 DSH sessions 根目录，建立 `sessionId -> 记录文件路径` 索引。
+ *
+ * 在批量操作或读取快照时，若持久化快照未自带 `location.path`，用一次 O(W + M) 扫描
+ * 替代对每个会话重复遍历所有工作目录的 O(M × W) 同步 I/O。
+ */
+export function indexSessionArtifacts(sessionsRoot: string): Map<string, string> {
+  const index = new Map<string, string>()
+  let workdirs
+  try {
+    workdirs = readdirSync(sessionsRoot, { withFileTypes: true })
+  } catch {
+    return index
+  }
+  for (const workdir of workdirs) {
+    if (!workdir.isDirectory()) continue
+    const workdirPath = join(sessionsRoot, workdir.name)
+    let sessions
+    try {
+      sessions = readdirSync(workdirPath, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const sessionEntry of sessions) {
+      if (!sessionEntry.isDirectory() || !isSessionId(sessionEntry.name)) continue
+      if (index.has(sessionEntry.name)) continue
+      const sessionDir = join(workdirPath, sessionEntry.name)
+      let files
+      try {
+        files = readdirSync(sessionDir)
+      } catch {
+        continue
+      }
+      const artifact = files.find((file) => file.startsWith('session.') && !file.endsWith('.lock'))
+      if (artifact !== undefined) index.set(sessionEntry.name, join(sessionDir, artifact))
+    }
+  }
+  return index
+}
+
 export function sessionDirectoryFromArtifact(sessionsRoot: string, artifactPath: string): string {
   const directory = dirname(resolve(artifactPath))
   if (!isPathInside(sessionsRoot, directory)) {

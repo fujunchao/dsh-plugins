@@ -12,7 +12,7 @@ import {
   IconSearchOutlineRegular,
   IconTrashOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactElement } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
 import {
   API_PREFIX,
   type ApiResponse,
@@ -159,9 +159,9 @@ function formatTime(value: number | undefined): string {
   return new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(value)
 }
 
-async function api<T>(method: string, init?: RequestInit): Promise<T> {
+async function api<T>(method: string, init?: RequestInit, timeoutMs = 15_000): Promise<T> {
   const controller = new AbortController()
-  const timer = window.setTimeout(() => controller.abort(), 15_000)
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs)
   try {
     const response = await fetch(`${API_PREFIX}/${method}`, { ...init, signal: controller.signal })
     const body = await response.json() as ApiResponse<T>
@@ -177,7 +177,7 @@ async function batch(action: BatchAction, sessionIds: string[]): Promise<BatchRe
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ action, sessionIds }),
-  })
+  }, 60_000)
 }
 
 function useSnapshotStore<T>(store: { getSnapshot(): T; subscribe(listener: () => void): () => void }): T {
@@ -198,20 +198,52 @@ function SessionVault({ sessions, workspaces }: Injected): ReactElement {
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
   const [confirmAction, setConfirmAction] = useState<BatchAction | null>(null)
   const [acknowledged, setAcknowledged] = useState(false)
+  const busyRef = useRef(false)
+  const refreshSeqRef = useRef(0)
+  const autoRefreshTimerRef = useRef<number | null>(null)
+  const initializedRef = useRef(false)
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (options?: { clearNotice?: boolean }) => {
+    if (autoRefreshTimerRef.current !== null) {
+      window.clearTimeout(autoRefreshTimerRef.current)
+      autoRefreshTimerRef.current = null
+    }
+    const seq = ++refreshSeqRef.current
     setLoading(true)
     try {
-      setSnapshot(await api<SessionVaultSnapshot>('snapshot'))
-      setNotice(null)
+      const next = await api<SessionVaultSnapshot>('snapshot')
+      if (seq !== refreshSeqRef.current) return
+      setSnapshot(next)
+      if (options?.clearNotice !== false) setNotice(null)
     } catch (error) {
+      if (seq !== refreshSeqRef.current) return
       setNotice({ ok: false, text: error instanceof Error ? error.message : String(error) })
     } finally {
-      setLoading(false)
+      if (seq === refreshSeqRef.current) setLoading(false)
     }
   }, [])
 
-  useEffect(() => { void refresh() }, [refresh, sessionState.ids, workspaceState.archivedSessionIds])
+  useEffect(() => {
+    // 批量操作进行中，后端会逐条广播工作区/会话增量，跳过中间自动刷新以免触发请求风暴与掉帧；
+    // 批量结束后由 execute() 统一同步并刷新一次。
+    if (busyRef.current) return
+    if (!initializedRef.current) {
+      initializedRef.current = true
+      void refresh({ clearNotice: false })
+      return
+    }
+    if (autoRefreshTimerRef.current !== null) window.clearTimeout(autoRefreshTimerRef.current)
+    autoRefreshTimerRef.current = window.setTimeout(() => {
+      autoRefreshTimerRef.current = null
+      if (!busyRef.current) void refresh({ clearNotice: false })
+    }, 120)
+    return () => {
+      if (autoRefreshTimerRef.current !== null) {
+        window.clearTimeout(autoRefreshTimerRef.current)
+        autoRefreshTimerRef.current = null
+      }
+    }
+  }, [refresh, sessionState.ids, workspaceState.archivedSessionIds])
   useEffect(() => { setSelected(new Set()) }, [tab])
 
   const rows = useMemo(() => {
@@ -242,6 +274,7 @@ function SessionVault({ sessions, workspaces }: Injected): ReactElement {
   }
 
   const execute = async (action: BatchAction): Promise<void> => {
+    busyRef.current = true
     setBusy(true)
     setNotice(null)
     try {
@@ -251,10 +284,17 @@ function SessionVault({ sessions, workspaces }: Injected): ReactElement {
         : `成功 ${result.succeeded.length} 个，失败 ${result.failed.length} 个：${result.failed[0]?.message ?? ''}`
       setNotice({ ok: result.failed.length === 0, text })
       setSelected(new Set())
-      await refresh()
+      // 永久清除或恢复后，向宿主拉取一次权威会话列表，兜底对齐侧边栏（含子代理、冷会话等）。
+      if (result.succeeded.length > 0 && (action === 'purge' || action === 'restore')) {
+        if (typeof sessions.refresh === 'function') {
+          await sessions.refresh().catch(() => {})
+        }
+      }
+      await refresh({ clearNotice: false })
     } catch (error) {
       setNotice({ ok: false, text: error instanceof Error ? error.message : String(error) })
     } finally {
+      busyRef.current = false
       setBusy(false)
       setConfirmAction(null)
       setAcknowledged(false)

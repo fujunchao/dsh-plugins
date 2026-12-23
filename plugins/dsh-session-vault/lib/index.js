@@ -102,6 +102,45 @@ function locateSessionArtifact(sessionsRoot, sessionId) {
 		if (artifact !== void 0) return join(sessionDir, artifact);
 	}
 }
+/**
+* 一次性扫描 DSH sessions 根目录，建立 `sessionId -> 记录文件路径` 索引。
+*
+* 在批量操作或读取快照时，若持久化快照未自带 `location.path`，用一次 O(W + M) 扫描
+* 替代对每个会话重复遍历所有工作目录的 O(M × W) 同步 I/O。
+*/
+function indexSessionArtifacts(sessionsRoot) {
+	const index = /* @__PURE__ */ new Map();
+	let workdirs;
+	try {
+		workdirs = readdirSync(sessionsRoot, { withFileTypes: true });
+	} catch {
+		return index;
+	}
+	for (const workdir of workdirs) {
+		if (!workdir.isDirectory()) continue;
+		const workdirPath = join(sessionsRoot, workdir.name);
+		let sessions;
+		try {
+			sessions = readdirSync(workdirPath, { withFileTypes: true });
+		} catch {
+			continue;
+		}
+		for (const sessionEntry of sessions) {
+			if (!sessionEntry.isDirectory() || !isSessionId(sessionEntry.name)) continue;
+			if (index.has(sessionEntry.name)) continue;
+			const sessionDir = join(workdirPath, sessionEntry.name);
+			let files;
+			try {
+				files = readdirSync(sessionDir);
+			} catch {
+				continue;
+			}
+			const artifact = files.find((file) => file.startsWith("session.") && !file.endsWith(".lock"));
+			if (artifact !== void 0) index.set(sessionEntry.name, join(sessionDir, artifact));
+		}
+	}
+	return index;
+}
 function sessionDirectoryFromArtifact(sessionsRoot, artifactPath) {
 	const directory = dirname(resolve(artifactPath));
 	if (!isPathInside(sessionsRoot, directory)) throw Object.assign(/* @__PURE__ */ new Error("会话记录路径不在 DSH sessions 目录内"), {
@@ -197,6 +236,8 @@ const inject = [
 const MAX_BODY_BYTES = 262144;
 /** 清除墓碑的保留期：覆盖 idle checkpoint / teardown drain 等迟到写回的观察窗口。 */
 const TOMBSTONE_RETAIN_MS = 6048e5;
+/** 批量磁盘 I/O（stat / rm）的并发上限，平衡吞吐与文件句柄占用。 */
+const FS_CONCURRENCY = 8;
 const trashEntrySchema = z.object({
 	sessionId: z.string(),
 	title: z.string(),
@@ -292,6 +333,34 @@ function evictLiveSession(ctx, sessionId) {
 	});
 	ctx.logger.info(`[dsh-session-vault] 已从内存中释放被清除的会话 ${sessionId}`);
 	return true;
+}
+/**
+* 通知所有已连接客户端：某个已永久清除的会话已不存在。
+*
+* DSH 的 SessionController 仅监听内存会话的 `session/disposed` 事件并转发
+* `api-session/removed`。对于未在当前进程内存加载过的冷会话，evictLiveSession
+* 不会触发 `session/disposed`；如果不主动发出 `api-session/removed`，客户端
+* SessionManager.summaries 中仍保留该会话，一旦解除归档遮蔽并解绑工作区，
+* 它就会立即以「未分组」会话的身份冒回侧边栏。
+*
+* 必须在 `workspace.detachSession` 和 `setArchived(ctx, sessionId, false)` 之前发出，
+* 避免客户端在两条流之间出现一帧「未分组」闪烁。
+*/
+function notifySessionRemoved(ctx, sessionId) {
+	ctx.emit?.("api-session/removed", sessionId);
+}
+async function mapConcurrent(items, concurrency, worker) {
+	const results = new Array(items.length);
+	let cursor = 0;
+	const limit = Math.min(Math.max(1, concurrency), items.length);
+	await Promise.all(Array.from({ length: limit }, async () => {
+		while (cursor < items.length) {
+			const index = cursor;
+			cursor += 1;
+			results[index] = await worker(items[index]);
+		}
+	}));
+	return results;
 }
 function projectionCache(ctx) {
 	return ctx.storageDomain.get("session_projcache");
@@ -428,20 +497,35 @@ function titleFromCache(record, sessionId) {
 	const value = record?.rows?.title?.val;
 	return typeof value === "string" && value.trim() !== "" ? value : sessionId;
 }
-function workspaceTitle(ctx, sessionId) {
-	for (const workspace of ctx.workspaceRegistry.list()) if (workspace.sessionIds.includes(sessionId)) return workspace.title;
+function buildWorkspaceTitleIndex(ctx) {
+	const index = /* @__PURE__ */ new Map();
+	for (const workspace of ctx.workspaceRegistry.list()) for (const id of workspace.sessionIds) {
+		const key = String(id);
+		if (!index.has(key)) index.set(key, workspace.title);
+	}
+	return index;
 }
 /**
 * 兼容 dsh 0.1.1 与 0.1.5 的 sessionPersistence.list() 返回结构：
-* 0.1.5 起 list() 返回 { header, revision, sizeBytes? } 快照数组，
-* 0.1.1 直接返回 header 数组。统一展开成 header 列表。
+* 0.1.5+ 返回 { header, revision, sizeBytes?, location?: { path } } 快照数组，
+* 0.1.1 直接返回 header 数组。统一提取 header 与可选的 sizeBytes / 物理路径。
 */
-function persistenceHeaders(snapshots) {
-	return (Array.isArray(snapshots) ? snapshots : []).map((entry) => entry !== null && typeof entry === "object" && "header" in entry ? entry.header : entry);
+function persistenceEntries(snapshots) {
+	return (Array.isArray(snapshots) ? snapshots : []).map((entry) => {
+		if (entry !== null && typeof entry === "object" && "header" in entry) {
+			const snapshot = entry;
+			return {
+				header: snapshot.header,
+				sizeBytes: typeof snapshot.sizeBytes === "number" ? snapshot.sizeBytes : void 0,
+				locationPath: typeof snapshot.location?.path === "string" ? snapshot.location.path : void 0
+			};
+		}
+		return { header: entry };
+	});
 }
 async function listSnapshot(ctx, domain) {
-	const headers = persistenceHeaders(await ctx.sessionPersistence.list());
-	const known = new Set(headers.map((header) => String(header.id)));
+	const entries = persistenceEntries(await ctx.sessionPersistence.list());
+	const known = new Set(entries.map((entry) => String(entry.header.id)));
 	try {
 		await reconcileOrphanedState(ctx, known, domain);
 	} catch (error) {
@@ -454,19 +538,20 @@ async function listSnapshot(ctx, domain) {
 	}
 	const archived = new Set(ctx.workspaceRegistry.archivedSessionIds.map(String));
 	const cache = projectionCache(ctx)?.table("sessions");
-	const rows = [];
-	for (const header of headers) {
+	const workspaceTitles = buildWorkspaceTitleIndex(ctx);
+	const fallbackArtifacts = entries.some((entry) => entry.locationPath === void 0) ? indexSessionArtifacts(sessionsRoot()) : void 0;
+	const rows = await mapConcurrent(entries, 16, async ({ header, sizeBytes: hintSize, locationPath }) => {
 		const sessionId = String(header.id);
 		const record = cache?.get(sessionId);
-		const artifact = locateSessionArtifact(sessionsRoot(), sessionId);
-		let sizeBytes = 0;
+		const artifact = locationPath ?? fallbackArtifacts?.get(sessionId);
+		let sizeBytes = hintSize ?? 0;
 		let updatedAt = record?.identity?.createdAt ?? header.createdAt;
 		if (artifact !== void 0) try {
 			const info = await stat(artifact);
 			sizeBytes = info.size;
 			updatedAt = info.mtimeMs;
 		} catch {}
-		rows.push({
+		return {
 			sessionId,
 			title: titleFromCache(record, sessionId),
 			cwd: header.cwd,
@@ -475,9 +560,9 @@ async function listSnapshot(ctx, domain) {
 			archived: archived.has(sessionId),
 			running: ctx.agents.get(header.id)?.status === "running",
 			sizeBytes,
-			workspaceTitle: workspaceTitle(ctx, sessionId)
-		});
-	}
+			workspaceTitle: workspaceTitles.get(sessionId)
+		};
+	});
 	rows.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.sessionId.localeCompare(b.sessionId));
 	const trash = [...entriesOf(domain)].sort((a, b) => b.deletedAt - a.deletedAt);
 	return {
@@ -489,14 +574,6 @@ async function listSnapshot(ctx, domain) {
 			trash: trash.length
 		}
 	};
-}
-async function headerById(ctx, sessionId) {
-	const header = persistenceHeaders(await ctx.sessionPersistence.list()).find((candidate) => String(candidate.id) === sessionId);
-	if (header === void 0) throw Object.assign(/* @__PURE__ */ new Error("找不到该会话记录"), {
-		code: "session-not-found",
-		status: 404
-	});
-	return header;
 }
 let mutationTail = Promise.resolve();
 function mutate(operation) {
@@ -536,6 +613,7 @@ async function sweepPurgedTombstones(ctx, domain) {
 				maxRetries: 3
 			});
 			await setArchived(ctx, tombstone.sessionId, true);
+			notifySessionRemoved(ctx, tombstone.sessionId);
 			const cache = projectionCache(ctx);
 			if (cache !== void 0) await cache.table("sessions").delete(tombstone.sessionId);
 			ctx.logger.warn(`[dsh-session-vault] 已清除迟到的写入器复活副本并重新遮蔽：${tombstone.sessionId}`);
@@ -559,13 +637,22 @@ async function finalizeCommittedPurge(ctx, sessionId, stagedPath, originalDir) {
 	});
 	await mkdir(stagedPath, { recursive: true });
 	await flushPersistence(ctx);
-	evictLiveSession(ctx, sessionId);
+	const evicted = evictLiveSession(ctx, sessionId);
 	for (const child of await readdir(stagedPath)) await rm(join(stagedPath, child), {
 		recursive: true,
 		force: true,
 		maxRetries: 3
 	});
-	if (originalDir !== void 0 && isPathInside(sessionsRoot(), originalDir)) await ensureDirectoryAbsent(originalDir);
+	if (originalDir !== void 0 && isPathInside(sessionsRoot(), originalDir)) {
+		const originalExisted = existsSync(originalDir);
+		if (originalExisted) await rm(originalDir, {
+			recursive: true,
+			force: true,
+			maxRetries: 3
+		});
+		if (evicted || originalExisted) await ensureDirectoryAbsent(originalDir);
+	}
+	if (!evicted) notifySessionRemoved(ctx, sessionId);
 	for (const workspace of ctx.workspaceRegistry.list()) if (workspace.sessionIds.map(String).includes(sessionId)) await workspace.detachSession(sessionId);
 	await setArchived(ctx, sessionId, false);
 	const cache = projectionCache(ctx);
@@ -648,70 +735,141 @@ async function reconcileOrphanedState(ctx, existing, domain) {
 	if (stale.length > 0) ctx.logger.info(`[dsh-session-vault] 已清理 ${stale.length} 条指向已删除会话的投影缓存`);
 	return removed + stale.length;
 }
-async function moveToTrash(ctx, domain, sessionId) {
-	const existing = entriesOf(domain);
-	if (existing.some((entry) => entry.sessionId === sessionId)) return;
-	const header = await headerById(ctx, sessionId);
-	const agent = ctx.agents.get(header.id);
-	if (agent?.status === "running") throw Object.assign(/* @__PURE__ */ new Error("会话正在运行，请先停止该会话后再移入回收站"), {
-		code: "session-busy",
-		status: 409
-	});
-	if (agent !== void 0) ctx.logger.info(`[dsh-session-vault] 会话 ${sessionId} 仍在当前进程中打开但处于空闲状态，继续移入回收站`);
-	const artifact = locateSessionArtifact(sessionsRoot(), sessionId);
-	if (artifact === void 0) throw Object.assign(/* @__PURE__ */ new Error("当前持久化后端没有独立会话记录，无法安全移动"), {
-		code: "artifact-unavailable",
-		status: 501
-	});
-	const originalPath = sessionDirectoryFromArtifact(sessionsRoot(), artifact);
-	if (!existsSync(originalPath)) throw Object.assign(/* @__PURE__ */ new Error("会话记录目录不存在"), {
-		code: "artifact-not-found",
-		status: 404
-	});
-	const cache = projectionCache(ctx)?.table("sessions");
-	const title = titleFromCache(cache?.get(sessionId), sessionId);
-	const wasArchived = ctx.workspaceRegistry.archivedSessionIds.map(String).includes(sessionId);
-	const trashPath = trashPathFor(sessionId);
-	const entry = {
-		sessionId,
-		title,
-		cwd: header.cwd,
-		originalPath,
-		trashPath,
-		deletedAt: Date.now(),
-		sizeBytes: await directorySize(originalPath),
-		wasArchived
+async function trashBatch(ctx, domain, ids) {
+	const result = {
+		succeeded: [],
+		failed: []
 	};
+	const existing = entriesOf(domain);
+	const existingIds = new Set(existing.map((entry) => entry.sessionId));
+	const persisted = persistenceEntries(await ctx.sessionPersistence.list());
+	const byId = new Map(persisted.map((entry) => [String(entry.header.id), entry]));
+	const fallbackArtifacts = persisted.some((entry) => entry.locationPath === void 0) ? indexSessionArtifacts(sessionsRoot()) : void 0;
+	const archivedSet = new Set(ctx.workspaceRegistry.archivedSessionIds.map(String));
+	const cache = projectionCache(ctx)?.table("sessions");
+	const prepared = [];
 	await mkdir(trashRoot(), { recursive: true });
-	if (existsSync(trashPath)) throw Object.assign(/* @__PURE__ */ new Error("回收站中已存在同名目录，请先检查数据"), {
-		code: "trash-collision",
-		status: 409
-	});
-	await flushPersistence(ctx);
-	let moved = false;
-	let archiveChanged = false;
-	try {
-		await setArchived(ctx, sessionId, true);
-		archiveChanged = !wasArchived;
-		await rename(originalPath, trashPath);
-		moved = true;
-		await saveDomainState(domain, [...existing, entry], purgedOf(domain).filter((tombstone) => tombstone.sessionId !== sessionId));
+	for (const sessionId of ids) {
+		if (existingIds.has(sessionId)) {
+			result.succeeded.push(sessionId);
+			continue;
+		}
 		try {
-			await ensureDirectoryAbsent(originalPath, {
+			const persistedEntry = byId.get(sessionId);
+			if (persistedEntry === void 0) throw Object.assign(/* @__PURE__ */ new Error("找不到该会话记录"), {
+				code: "session-not-found",
+				status: 404
+			});
+			const { header } = persistedEntry;
+			const agent = ctx.agents.get(header.id);
+			if (agent?.status === "running") throw Object.assign(/* @__PURE__ */ new Error("会话正在运行，请先停止该会话后再移入回收站"), {
+				code: "session-busy",
+				status: 409
+			});
+			if (agent !== void 0) ctx.logger.info(`[dsh-session-vault] 会话 ${sessionId} 仍在当前进程中打开但处于空闲状态，继续移入回收站`);
+			const artifact = persistedEntry.locationPath ?? fallbackArtifacts?.get(sessionId) ?? locateSessionArtifact(sessionsRoot(), sessionId);
+			if (artifact === void 0) throw Object.assign(/* @__PURE__ */ new Error("当前持久化后端没有独立会话记录，无法安全移动"), {
+				code: "artifact-unavailable",
+				status: 501
+			});
+			const originalPath = sessionDirectoryFromArtifact(sessionsRoot(), artifact);
+			if (!existsSync(originalPath)) throw Object.assign(/* @__PURE__ */ new Error("会话记录目录不存在"), {
+				code: "artifact-not-found",
+				status: 404
+			});
+			const trashPath = trashPathFor(sessionId);
+			if (existsSync(trashPath)) throw Object.assign(/* @__PURE__ */ new Error("回收站中已存在同名目录，请先检查数据"), {
+				code: "trash-collision",
+				status: 409
+			});
+			const title = titleFromCache(cache?.get(sessionId), sessionId);
+			const wasArchived = archivedSet.has(sessionId);
+			prepared.push({
+				entry: {
+					sessionId,
+					title,
+					cwd: header.cwd,
+					originalPath,
+					trashPath,
+					deletedAt: Date.now(),
+					sizeBytes: await directorySize(originalPath),
+					wasArchived
+				},
+				isLive: ctx.sessions.get(header.id) !== void 0
+			});
+		} catch (error) {
+			const failure = formatFailure(error);
+			result.failed.push({
+				sessionId,
+				code: failure.code,
+				message: failure.message
+			});
+		}
+	}
+	if (prepared.length === 0) return result;
+	await flushPersistence(ctx);
+	const movedList = [];
+	for (const item of prepared) {
+		let moved = false;
+		let archiveChanged = false;
+		try {
+			if (!item.entry.wasArchived) {
+				await setArchived(ctx, item.entry.sessionId, true);
+				archiveChanged = true;
+			}
+			await rename(item.entry.originalPath, item.entry.trashPath);
+			moved = true;
+			movedList.push({
+				...item,
+				archiveChanged
+			});
+		} catch (error) {
+			if (moved && existsSync(item.entry.trashPath) && !existsSync(item.entry.originalPath)) {
+				await mkdir(dirname(item.entry.originalPath), { recursive: true }).catch(() => {});
+				await rename(item.entry.trashPath, item.entry.originalPath).catch(() => {});
+			}
+			if (archiveChanged) await setArchived(ctx, item.entry.sessionId, false).catch(() => {});
+			const failure = formatFailure(error);
+			result.failed.push({
+				sessionId: item.entry.sessionId,
+				code: failure.code,
+				message: failure.message
+			});
+		}
+	}
+	if (movedList.length === 0) return result;
+	const movedIds = new Set(movedList.map((item) => item.entry.sessionId));
+	try {
+		await saveDomainState(domain, [...existing, ...movedList.map((item) => item.entry)], purgedOf(domain).filter((tombstone) => !movedIds.has(tombstone.sessionId)));
+	} catch (error) {
+		for (const item of movedList) {
+			if (existsSync(item.entry.trashPath) && !existsSync(item.entry.originalPath)) {
+				await mkdir(dirname(item.entry.originalPath), { recursive: true }).catch(() => {});
+				await rename(item.entry.trashPath, item.entry.originalPath).catch(() => {});
+			}
+			if (item.archiveChanged) await setArchived(ctx, item.entry.sessionId, false).catch(() => {});
+			const failure = formatFailure(error);
+			result.failed.push({
+				sessionId: item.entry.sessionId,
+				code: failure.code,
+				message: failure.message
+			});
+		}
+		return result;
+	}
+	for (const item of movedList) result.succeeded.push(item.entry.sessionId);
+	const liveMoved = movedList.filter((item) => item.isLive || existsSync(item.entry.originalPath));
+	if (liveMoved.length > 0) await Promise.allSettled(liveMoved.map(async (item) => {
+		try {
+			await ensureDirectoryAbsent(item.entry.originalPath, {
 				attempts: 3,
 				intervalMs: 250
 			});
 		} catch (resurrected) {
-			ctx.logger.warn(`[dsh-session-vault] 会话 ${sessionId} 移入回收站后原位出现写入器重建副本，将在永久清除时一并处理`, resurrected);
+			ctx.logger.warn(`[dsh-session-vault] 会话 ${item.entry.sessionId} 移入回收站后原位出现写入器重建副本，将在永久清除时一并处理`, resurrected);
 		}
-	} catch (error) {
-		if (moved && existsSync(trashPath) && !existsSync(originalPath)) {
-			await mkdir(dirname(originalPath), { recursive: true }).catch(() => {});
-			await rename(trashPath, originalPath).catch(() => {});
-		}
-		if (archiveChanged) await setArchived(ctx, sessionId, false).catch(() => {});
-		throw error;
-	}
+	}));
+	return result;
 }
 async function restoreTrash(ctx, domain, sessionId) {
 	const entries = entriesOf(domain);
@@ -743,64 +901,45 @@ async function restoreTrash(ctx, domain, sessionId) {
 		throw error;
 	}
 }
-async function purgeTrash(ctx, domain, sessionId) {
-	const entries = entriesOf(domain);
-	const entry = entries.find((candidate) => candidate.sessionId === sessionId);
-	if (entry === void 0) throw Object.assign(/* @__PURE__ */ new Error("回收站中没有该会话"), {
-		code: "trash-not-found",
-		status: 404
-	});
-	assertPurgeIdle(ctx, sessionId);
-	if (!isPathInside(trashRoot(), entry.trashPath)) throw Object.assign(/* @__PURE__ */ new Error("回收站记录路径未通过安全校验"), {
-		code: "unsafe-trash-path",
-		status: 500
-	});
-	await mkdir(purgingRoot(), { recursive: true });
-	const stagedPath = purgingPathFor(sessionId);
-	if (existsSync(stagedPath)) throw Object.assign(/* @__PURE__ */ new Error("待清除区中已存在同名目录，请重启 DSH 让插件自动恢复"), {
-		code: "purging-collision",
-		status: 409
-	});
-	let staged = false;
-	if (existsSync(entry.trashPath)) {
-		await rename(entry.trashPath, stagedPath);
-		staged = true;
-	}
-	try {
-		const purgedNext = upsertPurgedTombstone(purgedOf(domain), {
-			sessionId,
-			originalPath: entry.originalPath,
-			purgedAt: Date.now()
-		});
-		await saveDomainState(domain, entries.filter((candidate) => candidate.sessionId !== sessionId), purgedNext);
-	} catch (error) {
-		if (staged && existsSync(stagedPath) && !existsSync(entry.trashPath)) await rename(stagedPath, entry.trashPath).catch(() => {});
-		throw error;
-	}
-	try {
-		await finalizeCommittedPurge(ctx, sessionId, stagedPath, entry.originalPath);
-	} catch (error) {
-		ctx.logger.warn(`[dsh-session-vault] 会话已从回收站提交清除，但物理清理尚未完成，将在下次启动重试：${sessionId}`, error);
-		throw Object.assign(new Error("会话已提交清除，但剩余清理未完成；请重启 DSH 自动重试", { cause: error }), {
-			code: "purge-pending",
-			status: 503
-		});
-	}
-}
-async function perform(ctx, domain, action, ids) {
+async function purgeBatch(ctx, domain, ids) {
 	const result = {
 		succeeded: [],
 		failed: []
 	};
+	const entries = entriesOf(domain);
+	const entryById = new Map(entries.map((entry) => [entry.sessionId, entry]));
+	await mkdir(purgingRoot(), { recursive: true });
+	const stagedList = [];
 	for (const sessionId of ids) try {
-		await mutate(async () => {
-			if (action === "archive") await setArchived(ctx, sessionId, true);
-			else if (action === "unarchive") await setArchived(ctx, sessionId, false);
-			else if (action === "trash") await moveToTrash(ctx, domain, sessionId);
-			else if (action === "restore") await restoreTrash(ctx, domain, sessionId);
-			else await purgeTrash(ctx, domain, sessionId);
+		const entry = entryById.get(sessionId);
+		if (entry === void 0) throw Object.assign(/* @__PURE__ */ new Error("回收站中没有该会话"), {
+			code: "trash-not-found",
+			status: 404
 		});
-		result.succeeded.push(sessionId);
+		assertPurgeIdle(ctx, sessionId);
+		if (!isPathInside(trashRoot(), entry.trashPath)) throw Object.assign(/* @__PURE__ */ new Error("回收站记录路径未通过安全校验"), {
+			code: "unsafe-trash-path",
+			status: 500
+		});
+		const stagedPath = purgingPathFor(sessionId);
+		if (!isPathInside(purgingRoot(), stagedPath)) throw Object.assign(/* @__PURE__ */ new Error("待清除目录未通过安全校验"), {
+			code: "unsafe-purging-path",
+			status: 500
+		});
+		if (existsSync(stagedPath)) throw Object.assign(/* @__PURE__ */ new Error("待清除区中已存在同名目录，请重启 DSH 让插件自动恢复"), {
+			code: "purging-collision",
+			status: 409
+		});
+		let stagedFromTrash = false;
+		if (existsSync(entry.trashPath)) {
+			await rename(entry.trashPath, stagedPath);
+			stagedFromTrash = true;
+		}
+		stagedList.push({
+			entry,
+			stagedPath,
+			stagedFromTrash
+		});
 	} catch (error) {
 		const failure = formatFailure(error);
 		result.failed.push({
@@ -809,15 +948,149 @@ async function perform(ctx, domain, action, ids) {
 			message: failure.message
 		});
 	}
+	if (stagedList.length === 0) return result;
+	const now = Date.now();
+	const committedIds = new Set(stagedList.map((item) => item.entry.sessionId));
+	let purgedNext = purgedOf(domain);
+	for (const item of stagedList) purgedNext = upsertPurgedTombstone(purgedNext, {
+		sessionId: item.entry.sessionId,
+		originalPath: item.entry.originalPath,
+		purgedAt: now
+	});
+	try {
+		await saveDomainState(domain, entries.filter((candidate) => !committedIds.has(candidate.sessionId)), purgedNext);
+	} catch (error) {
+		for (const item of stagedList) {
+			if (item.stagedFromTrash && existsSync(item.stagedPath) && !existsSync(item.entry.trashPath)) await rename(item.stagedPath, item.entry.trashPath).catch(() => {});
+			const failure = formatFailure(error);
+			result.failed.push({
+				sessionId: item.entry.sessionId,
+				code: failure.code,
+				message: failure.message
+			});
+		}
+		return result;
+	}
+	await flushPersistence(ctx);
+	const evictedList = [];
+	const markPurgePending = (sessionId, error) => {
+		ctx.logger.warn(`[dsh-session-vault] 会话已从回收站提交清除，但物理清理尚未完成，将在下次启动重试：${sessionId}`, error);
+		result.failed.push({
+			sessionId,
+			code: "purge-pending",
+			message: "会话已提交清除，但剩余清理未完成；请重启 DSH 自动重试"
+		});
+	};
+	for (const item of stagedList) {
+		const sessionId = item.entry.sessionId;
+		try {
+			await mkdir(item.stagedPath, { recursive: true });
+			const evicted = evictLiveSession(ctx, sessionId);
+			evictedList.push({
+				...item,
+				evicted,
+				needsGuard: evicted
+			});
+		} catch (error) {
+			markPurgePending(sessionId, error);
+		}
+	}
+	const diskCleared = [];
+	await mapConcurrent(evictedList, FS_CONCURRENCY, async (item) => {
+		const sessionId = item.entry.sessionId;
+		try {
+			for (const child of await readdir(item.stagedPath)) await rm(join(item.stagedPath, child), {
+				recursive: true,
+				force: true,
+				maxRetries: 3
+			});
+			const originalDir = item.entry.originalPath;
+			if (isPathInside(sessionsRoot(), originalDir) && existsSync(originalDir)) {
+				await rm(originalDir, {
+					recursive: true,
+					force: true,
+					maxRetries: 3
+				});
+				item.needsGuard = true;
+			}
+			diskCleared.push(item);
+		} catch (error) {
+			markPurgePending(sessionId, error);
+		}
+	});
+	const guardedItems = diskCleared.filter((item) => item.needsGuard && isPathInside(sessionsRoot(), item.entry.originalPath));
+	const guardFailedIds = /* @__PURE__ */ new Set();
+	if (guardedItems.length > 0) await Promise.all(guardedItems.map(async (item) => {
+		try {
+			await ensureDirectoryAbsent(item.entry.originalPath);
+		} catch (error) {
+			guardFailedIds.add(item.entry.sessionId);
+			markPurgePending(item.entry.sessionId, error);
+		}
+	}));
+	const workspaces = ctx.workspaceRegistry.list();
+	const workspacesBySession = /* @__PURE__ */ new Map();
+	for (const workspace of workspaces) for (const id of workspace.sessionIds) {
+		const key = String(id);
+		const list = workspacesBySession.get(key);
+		if (list === void 0) workspacesBySession.set(key, [workspace]);
+		else list.push(workspace);
+	}
+	const cache = projectionCache(ctx)?.table("sessions");
+	const orderedReady = diskCleared.filter((item) => !guardFailedIds.has(item.entry.sessionId));
+	const orderIndex = new Map(ids.map((id, index) => [id, index]));
+	orderedReady.sort((a, b) => (orderIndex.get(a.entry.sessionId) ?? 0) - (orderIndex.get(b.entry.sessionId) ?? 0));
+	for (const item of orderedReady) {
+		const sessionId = item.entry.sessionId;
+		try {
+			if (!item.evicted) notifySessionRemoved(ctx, sessionId);
+			const owners = workspacesBySession.get(sessionId);
+			if (owners !== void 0) for (const workspace of owners) await workspace.detachSession(sessionId);
+			await setArchived(ctx, sessionId, false);
+			if (cache !== void 0) await cache.delete(sessionId);
+			await rm(item.stagedPath, {
+				recursive: true,
+				force: true,
+				maxRetries: 3
+			});
+			result.succeeded.push(sessionId);
+		} catch (error) {
+			markPurgePending(sessionId, error);
+		}
+	}
 	return result;
+}
+async function perform(ctx, domain, action, ids) {
+	return mutate(async () => {
+		if (action === "purge") return purgeBatch(ctx, domain, ids);
+		if (action === "trash") return trashBatch(ctx, domain, ids);
+		const result = {
+			succeeded: [],
+			failed: []
+		};
+		for (const sessionId of ids) try {
+			if (action === "archive") await setArchived(ctx, sessionId, true);
+			else if (action === "unarchive") await setArchived(ctx, sessionId, false);
+			else await restoreTrash(ctx, domain, sessionId);
+			result.succeeded.push(sessionId);
+		} catch (error) {
+			const failure = formatFailure(error);
+			result.failed.push({
+				sessionId,
+				code: failure.code,
+				message: failure.message
+			});
+		}
+		return result;
+	});
 }
 async function apply(ctx) {
 	const domain = await ctx.storageDomain.open(vaultDomainSpec);
 	await mkdir(trashRoot(), { recursive: true });
 	await reconcilePendingPurges(ctx, domain);
 	try {
-		const headers = persistenceHeaders(await ctx.sessionPersistence.list());
-		await reconcileOrphanedState(ctx, new Set(headers.map((header) => String(header.id))), domain);
+		const entries = persistenceEntries(await ctx.sessionPersistence.list());
+		await reconcileOrphanedState(ctx, new Set(entries.map((entry) => String(entry.header.id))), domain);
 	} catch (error) {
 		ctx.logger.warn("[dsh-session-vault] 启动时的孤儿对账未完成，稍后重试", error);
 	}

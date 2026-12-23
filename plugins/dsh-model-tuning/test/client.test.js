@@ -934,3 +934,157 @@ test('软门禁：改过端点/协议又没检测过才问，取消就什么都�
     globalThis.window.confirm = originalConfirm
   }
 })
+
+test('模型默认思考等级工具函数：兼容告警、选项列表与表单预填', async () => {
+  const {
+    modelEffortOf,
+    providerDefaultEffort,
+    supportedLevelsForModel,
+    modelEffortOptions,
+    modelEffortFallbackWarn,
+    modelFormFromModel,
+  } = await internals()
+  const t = (key) => key
+
+  const envelope = {
+    state: {
+      modelEfforts: {
+        cli: { 'gemini-4-neon-cc-format': { effort: 'high', locked: true }, 'glm-5.3-flash': { effort: 'low', locked: false } },
+      },
+    },
+  }
+  assert.deepEqual(modelEffortOf(envelope, 'cli', 'gemini-4-neon-cc-format'), { effort: 'high', locked: true })
+  assert.deepEqual(modelEffortOf(envelope, 'cli', 'glm-5.3-flash'), { effort: 'low', locked: false })
+  assert.equal(modelEffortOf(envelope, 'cli', 'unknown'), null)
+
+  const cli = { id: 'cli', fields: { reasoning: 'max' } }
+  const gemini = { id: 'gemini-4-neon-cc-format', reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh' } }
+  assert.equal(providerDefaultEffort(cli), 'max')
+  assert.deepEqual(supportedLevelsForModel(gemini, ['off', 'low', 'medium', 'high', 'xhigh', 'max']), ['low', 'medium', 'high', 'xhigh'])
+  assert.equal(modelEffortFallbackWarn(cli, gemini, null), 'max', '未设模型默认且不支持供应商 max → 提示易落 Default')
+  assert.equal(modelEffortFallbackWarn(cli, gemini, { effort: 'high', locked: true }), null, '已设模型默认后提示消失')
+
+  const opts = modelEffortOptions(['low', 'high'], 'xhigh', 'max', t)
+  assert.deepEqual(opts.map((o) => o.value), ['', 'low', 'high', 'xhigh'])
+
+  const form = modelFormFromModel(gemini, { effort: 'high', locked: false })
+  assert.equal(form.defaultEffort, 'high')
+  assert.equal(form.effortLocked, false)
+})
+
+test('模型行紧凑下拉框与编辑表单分流：只改默认档位只调 /model-effort，不碰 /model', async () => {
+  const entry = await loadEntry()
+  const originalFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url: String(url), body: JSON.parse(options.body) })
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        state: {
+          modelEfforts: { cli: { 'gemini-4-neon-cc-format': { effort: 'high', locked: true } } },
+        },
+      }),
+    }
+  }
+  try {
+    // 1. 供应商区块模型行：包含紧凑下拉框 + 不兼容告警徽标，切下拉直接发 POST /model-effort
+    const payload = {
+      state: { defaults: null, teamDefaultEnabled: false, carryEffort: true, taskFirstHint: false, modelEfforts: {} },
+      warning: null,
+      dshDefault: null,
+      levels: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
+      patch: { state: 'native', detail: '', archivePath: '', appVersion: '', backupPath: null },
+      capabilities: { settings: true },
+      externalManager: false,
+    }
+    const providersPayload = {
+      ns: 'llm-pi-ai',
+      revision: 3,
+      levels: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
+      protocols: ['anthropic-messages'],
+      templates: [],
+      undo: null,
+      providers: [
+        {
+          id: 'cli',
+          displayName: 'cli',
+          api: 'anthropic-messages',
+          baseURL: 'https://cli.example',
+          declared: true,
+          modelsExplicit: true,
+          userOwned: true,
+          keyRef: 'CLI_API_KEY',
+          fields: { reasoning: 'max' },
+          models: [
+            {
+              id: 'gemini-4-neon-cc-format',
+              name: 'gemini-4-neon-cc-format',
+              reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh' },
+            },
+          ],
+        },
+      ],
+    }
+    const react = hybridReact([payload, null, providersPayload, null])
+    const { slotCalls } = install(entry, react)
+    const registration = slotCalls.find((call) => call.kind === 'register')
+    const card = registration.component({ view: 'page', t: (key) => key })
+    const pageNodes = flatten(card.type(card.props))
+    const providersBlock = pageNodes.find((node) => typeof node.type === 'function' && node.type.name === 'ProvidersBlock')
+    const blockTree = providersBlock.type(providersBlock.props)
+    const blockNodes = flatten(expand(blockTree))
+    assert.ok(texts(blockTree).some((text) => text.includes('modelEffortIncompatibleWarn')), '模型行应提示不兼容供应商默认档')
+    const quickSelect = blockNodes.find((node) => node.type === 'select' && node.props.value === '')
+    assert.ok(quickSelect !== undefined, '模型行旁边应有紧凑的默认档位下拉框')
+    quickSelect.props.onChange({ target: { value: 'high' } })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(requests.length, 1)
+    assert.match(requests[0].url, /\/model-tuning\/model-effort$/)
+    assert.deepEqual(requests[0].body, {
+      route: 'cli',
+      modelId: 'gemini-4-neon-cc-format',
+      effort: 'high',
+      locked: true,
+    })
+
+    // 2. EditModelForm：只改默认思考等级时，仅调 /model-effort，不调 /model
+    const live = liveReact()
+    const { exportsObject } = install(entry, live.react)
+    const { EditModelForm } = exportsObject.__internals
+    const model = providersPayload.providers[0].models[0]
+    let savedPayload = null
+    const props = {
+      t: (key) => key,
+      provider: providersPayload.providers[0],
+      model,
+      index: 0,
+      levels: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
+      revision: 3,
+      modelEffort: null,
+      onState: () => {},
+      onSaved: (p) => { savedPayload = p },
+      onCancel: () => {},
+    }
+    const render = () => {
+      live.begin()
+      return flatten(expand(EditModelForm(props)))
+    }
+    render().find((node) => node.type === 'select').props.onChange({ target: { value: 'high' } })
+    render().find((node) => node.type === 'button' && node.children[0] === 'save').props.onClick()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(requests.length, 2)
+    assert.match(requests[1].url, /\/model-tuning\/model-effort$/)
+    assert.deepEqual(requests[1].body, {
+      route: 'cli',
+      modelId: 'gemini-4-neon-cc-format',
+      effort: 'high',
+      locked: true,
+    })
+    assert.equal(savedPayload.effortOnly, true)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

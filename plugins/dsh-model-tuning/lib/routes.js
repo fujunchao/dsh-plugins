@@ -11,6 +11,13 @@ import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 import { migrateDefaults } from './tune.js'
+import {
+  getModelEffort,
+  removeModelEffort,
+  removeRouteEfforts,
+  renameModelEffort,
+  setModelEffort,
+} from './state.js'
 
 /** 路由前缀（客户端半与服务端注册共用）。 */
 export const ROUTE_PREFIX = '/model-tuning'
@@ -213,6 +220,30 @@ export function createRoutes({ ctx, store, tuner }) {
     return true
   }
 
+  /** 改名后同步迁移该模型的默认思考等级规则。 */
+  const migrateModelEffortInStore = (rename) => {
+    if (rename === undefined || rename === null || typeof rename !== 'object') return false
+    const outcome = renameModelEffort(store.read().state, rename.route, rename.from, rename.to)
+    if (!outcome.migrated) return false
+    store.update(() => outcome.state)
+    return true
+  }
+
+  /**
+   * 修改模型的 `reasoningEfforts` 后，如果该模型已设的默认档位不再被支持，自动清除。
+   * @returns 被清除的原档位名；未清除返回 null
+   */
+  const pruneModelEffortIfIncompatible = (route, modelId, reasoningEfforts) => {
+    if (reasoningEfforts === undefined) return null
+    const existing = getModelEffort(store.read().state, route, modelId)
+    if (existing === null) return null
+    const incompatible = reasoningEfforts === false
+      || (reasoningEfforts !== null && typeof reasoningEfforts === 'object' && !Object.hasOwn(reasoningEfforts, existing.effort))
+    if (!incompatible) return null
+    store.update((state) => removeModelEffort(state, route, modelId).state)
+    return existing.effort
+  }
+
   const handler = async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost')
     const suffix = url.pathname.startsWith(ROUTE_PREFIX) ? url.pathname.slice(ROUTE_PREFIX.length) : url.pathname
@@ -259,6 +290,30 @@ export function createRoutes({ ctx, store, tuner }) {
         sendJson(res, 200, { ok: true, state: store.read().state })
         return
       }
+      if (suffix === '/model-effort' && req.method === 'POST') {
+        const body = await readJson(req)
+        const route = typeof body.route === 'string' ? body.route.trim() : ''
+        const modelId = typeof body.modelId === 'string' ? body.modelId.trim() : ''
+        if (route.length === 0 || modelId.length === 0) {
+          sendJson(res, 400, { ok: false, error: { code: 'invalid', message: 'route 和 modelId 不能为空' } })
+          return
+        }
+        const rawEffort = body.effort
+        const effort = typeof rawEffort === 'string' && rawEffort.trim().length > 0 ? rawEffort.trim() : null
+        if (effort !== null) {
+          const failure = await tuner.validateModelEffort(route, modelId, effort)
+          if (failure !== null) {
+            sendJson(res, 400, { ok: false, error: { code: 'invalid', message: failure } })
+            return
+          }
+          const locked = body.locked !== false
+          store.update((state) => setModelEffort(state, route, modelId, { effort, locked }))
+        } else {
+          store.update((state) => setModelEffort(state, route, modelId, null))
+        }
+        sendJson(res, 200, { ok: true, state: store.read().state })
+        return
+      }
       if (suffix === '/model' && req.method === 'POST') {
         const body = await readJson(req)
         const result = await tuner.write({
@@ -272,12 +327,23 @@ export function createRoutes({ ctx, store, tuner }) {
           // 改名要顺带迁移「插件默认」：状态文件写回必须用这个带缓存的 store，
           // 否则 /state 会一直显示旧 id（tuner 里没有 store 实例，所以在这里做）。
           const defaultsMigrated = migrateDefaultsInStore(result.rename)
+          const modelEffortMigrated = migrateModelEffortInStore(result.rename)
+          const effectiveModelId = result.rename !== undefined
+            ? result.rename.to
+            : (typeof body.model?.id === 'string' && body.model.id.trim().length > 0
+                ? body.model.id.trim()
+                : (typeof body.modelId === 'string' ? body.modelId.trim() : ''))
+          const modelEffortPruned = effectiveModelId.length > 0
+            ? pruneModelEffortIfIncompatible(body.route, effectiveModelId, body.model?.reasoningEfforts)
+            : null
           const snapshot = tuner.snapshot()
           sendJson(res, 200, {
             ok: true,
             revision: snapshot.revision,
             providers: snapshot.providers,
             defaultsMigrated,
+            modelEffortMigrated,
+            ...(modelEffortPruned === null ? {} : { modelEffortPruned }),
           })
           return
         }
@@ -291,7 +357,11 @@ export function createRoutes({ ctx, store, tuner }) {
       }
       if (suffix === '/provider' && req.method === 'DELETE') {
         const body = await readJson(req)
-        sendResult(res, await tuner.deleteProvider({ route: body.route, revision: body.revision }))
+        const result = await tuner.deleteProvider({ route: body.route, revision: body.revision })
+        if (result.ok === true) {
+          store.update((state) => removeRouteEfforts(state, body.route).state)
+        }
+        sendResult(res, result)
         return
       }
       if (suffix === '/provider/edit' && req.method === 'POST') {
@@ -329,7 +399,13 @@ export function createRoutes({ ctx, store, tuner }) {
       }
       if (suffix === '/model/remove' && req.method === 'POST') {
         const body = await readJson(req)
-        sendResult(res, await tuner.removeModel({ route: body.route, revision: body.revision, modelId: body.modelId }))
+        const result = await tuner.removeModel({ route: body.route, revision: body.revision, modelId: body.modelId })
+        if (result.ok === true) {
+          store.update((state) => (result.removesProvider === true
+            ? removeRouteEfforts(state, body.route).state
+            : removeModelEffort(state, body.route, body.modelId).state))
+        }
+        sendResult(res, result)
         return
       }
       if (suffix === '/discover' && req.method === 'POST') {

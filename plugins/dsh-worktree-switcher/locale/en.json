@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Worktree switcher",
+    "description": "Manually pick the worktree or branch of a new Session: jump into an existing worktree, check out another local branch in a new worktree, or create a new branch before you start."
+  }
+}

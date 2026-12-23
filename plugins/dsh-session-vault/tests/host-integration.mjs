@@ -80,6 +80,10 @@ async function fixture(t, options = {}) {
   let value = { entries: [] }
   const cache = new Map()
   const visibilityWindows = []
+  const clientVisibilityWindows = []
+  // 模拟真实 Web 客户端的 SessionManager.summaries：连接时通过 session.list()
+  // 拿到所有持久化/存活会话（包含冷会话），随后依赖 api-session/removed 增量移除。
+  const clientSessionIds = new Set(ids)
   const liveData = new Map()
   // startInTrash 的 fixture 要先走插件自己的 trash 事务；运行中状态在该准备完成后才生效。
   let runningIds = startInTrash ? [] : (options.runningIds ?? [])
@@ -93,6 +97,8 @@ async function fixture(t, options = {}) {
   }
   const recordVisibility = () => {
     visibilityWindows.push(...store.list().map((session) => session.id).filter((id) =>
+      !state.archivedSessionIds.includes(id) && !workspace.sessionIds.includes(id)))
+    clientVisibilityWindows.push(...[...clientSessionIds].filter((id) =>
       !state.archivedSessionIds.includes(id) && !workspace.sessionIds.includes(id)))
   }
   const domain = {
@@ -157,11 +163,17 @@ async function fixture(t, options = {}) {
   // 与真实 Agent Loop 一致：session 被释放时关闭它持有的数据句柄。
   ctx.on('session/disposed', (session) => {
     disposed.push(session.id)
+    // 与真实 SessionController 一致：session/disposed 转发 api-session/removed 给客户端。
+    ctx.emit('api-session/removed', session.id)
     const data = liveData.get(session.id)
     if (data !== undefined) {
       liveData.delete(session.id)
       void data.close().catch(() => {})
     }
+  })
+  // 与真实 ClientSessions.handleSessionRemoved 一致：收到 api-session/removed 时从客户端列表移除。
+  ctx.on('api-session/removed', (sessionId) => {
+    clientSessionIds.delete(sessionId)
   })
   if (options.failList?.()) {
     ctx.sessionPersistence.list = async () => { throw new Error('模拟存储列举失败') }
@@ -190,12 +202,15 @@ async function fixture(t, options = {}) {
   }
   runningIds = options.runningIds ?? []
   return {
-    home, store, workspace, cache, sourcePath, logs, disposed, visibilityWindows,
+    home, store, workspace, cache, sourcePath, logs, disposed, visibilityWindows, clientVisibilityWindows, clientSessionIds,
     state: () => state,
     entries: () => value.entries,
     snapshot: () => request('snapshot'),
     batch: (action, sessionIds = ids) => request('batch', { action, sessionIds }),
     snapshotRequested: () => once(requests, '/dsh-session-vault/api/snapshot'),
+    clientUngrouped() {
+      return [...clientSessionIds].filter((id) => !state.archivedSessionIds.includes(id) && !workspace.sessionIds.includes(id))
+    },
     async ungrouped() {
       const sessionIds = [...new Set([
         ...store.list().map((session) => session.id),
@@ -321,4 +336,52 @@ test('持久化列举失败时保留归档状态', { timeout: 15000 }, async (t)
   const app = await fixture(t, { startInTrash: false, archivedIds: ['session-a'], failList: () => true })
   assert.ok(app.state().archivedSessionIds.includes('session-a'))
   assert.ok(app.store.get('session-a'))
+})
+
+test('永久清除未加载的冷会话后，客户端不得把它们显示在未分组中', { timeout: 15000 }, async (t) => {
+  const coldIds = ['session-c1', 'session-c2', 'session-c3']
+  const app = await fixture(t, { ids: coldIds, liveIds: [] })
+  assert.deepEqual(app.clientUngrouped(), [])
+  assert.deepEqual(await app.batch('purge', coldIds), { succeeded: coldIds, failed: [] })
+  assert.deepEqual(app.clientUngrouped(), [], '冷会话被永久清除后不得出现在客户端未分组列表中')
+  assert.deepEqual([...app.clientSessionIds], [], '客户端会话列表应收到 api-session/removed 并移除已清除冷会话')
+  assert.deepEqual(app.clientVisibilityWindows, [], '解除归档隐藏前必须先通知客户端移除，不得出现未分组闪烁')
+  assert.deepEqual(await app.ungrouped(), [])
+})
+
+test('批量清空回收站不按会话数线性串行空等（性能回归防护）', { timeout: 20000 }, async (t) => {
+  const ids = Array.from({ length: 10 }, (_, index) => `session-${String(index + 1).padStart(2, '0')}`)
+  const app = await fixture(t, { ids, liveIds: ['session-01', 'session-02'] })
+  const startedAt = performance.now()
+  const result = await app.batch('purge', ids)
+  const elapsedMs = performance.now() - startedAt
+  assert.deepEqual(result, { succeeded: ids, failed: [] })
+  assert.deepEqual(app.clientUngrouped(), [])
+  assert.deepEqual(await app.ungrouped(), [])
+  assert.ok(elapsedMs < 2500, `批量清空 10 个会话耗时 ${Math.round(elapsedMs)}ms，预期 < 2500ms（避免逐个串行空等卡顿）`)
+})
+
+test('批量清空纯冷会话回收站几乎无额外等待', { timeout: 20000 }, async (t) => {
+  const ids = Array.from({ length: 12 }, (_, index) => `session-a${String(index + 1).padStart(2, '0')}`)
+  const app = await fixture(t, { ids, liveIds: [] })
+  const startedAt = performance.now()
+  const result = await app.batch('purge', ids)
+  const elapsedMs = performance.now() - startedAt
+  assert.deepEqual(result, { succeeded: ids, failed: [] })
+  assert.deepEqual(app.clientUngrouped(), [])
+  assert.ok(elapsedMs < 1000, `批量清空 12 个冷会话耗时 ${Math.round(elapsedMs)}ms，预期 < 1000ms`)
+})
+
+test('批量清空回收站混有运行中会话时，其余会话正常清除且不产生未分组幽灵', { timeout: 15000 }, async (t) => {
+  const ids = ['session-b1', 'session-b2', 'session-b3']
+  const app = await fixture(t, { ids, liveIds: ['session-b2'], runningIds: ['session-b2'] })
+  const result = await app.batch('purge', ids)
+  assert.deepEqual(result.succeeded, ['session-b1', 'session-b3'])
+  assert.equal(result.failed.length, 1)
+  assert.equal(result.failed[0]?.sessionId, 'session-b2')
+  assert.equal(result.failed[0]?.code, 'session-busy')
+  assert.deepEqual(app.clientUngrouped(), [])
+  assert.deepEqual(await app.ungrouped(), [])
+  assert.equal(app.entries().length, 1)
+  assert.equal(app.entries()[0]?.sessionId, 'session-b2')
 })
