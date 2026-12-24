@@ -123,8 +123,8 @@ test("0.3.0-rc.2 的 ReasoningRow 展开结构上两种选择器都能找到 thi
   assert.equal(bodyElementOf(root), body);
 });
 
-test("manifest 声明 0.3.0-rc.4 兼容线", () => {
+test("manifest 声明 0.3.0-rc.5 兼容线", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "0.2.2");
-  assert.equal(pkg.engines.dsh, "^0.3.0-rc.4");
+  assert.equal(pkg.version, "0.2.3");
+  assert.equal(pkg.engines.dsh, "^0.3.0-rc.5");
 });

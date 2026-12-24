@@ -1,6 +1,6 @@
 {
   "name": "dsh-worktree-switcher",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Manually switch the Session's Git worktree or branch from the composer's branch chip: pick an existing worktree, check out another local branch in a new worktree, or create a branch on the spot.",
   "keywords": [
     "dsh",
@@ -24,7 +24,7 @@
   "license": "MIT",
   "engines": {
     "node": ">=20",
-    "dsh": "^0.3.0-rc.4"
+    "dsh": "^0.3.0-rc.5"
   },
   "type": "module",
   "main": "lib/index.js",

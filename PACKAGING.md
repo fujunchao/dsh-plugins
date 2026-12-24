@@ -18,7 +18,7 @@
     "directory": "plugins/<目录名>"
   },
   "license": "MIT",
-  "engines": { "node": ">=20", "dsh": "^0.3.0-rc.4" },
+  "engines": { "node": ">=20", "dsh": "^0.3.0-rc.5" },
   "main": "lib/index.js",
   "exports": {
     ".": { "default": "./lib/index.js" },
@@ -43,7 +43,7 @@
 - `files` 必须包含 `cordis.patch.yml`、`locale`、`icon.svg`；有 `docs/` 时要包含 `docs`。
   README 和 LICENSE 由 npm 自动带上，不必列。
 - 运行时字段（`dsh.client.inject`、`peerDependencies`、构建产物）保持原样，不要顺手改版本。
-- `engines.dsh` 是兼容性声明，不是可以复制的模板常量。每次 DSH 升级都要先按实际使用的表面审计插件，再把范围改成当前运行版本可接受的值（例如运行 0.3.0-rc.4 时为 `^0.3.0-rc.4`）；不能只改范围来掩盖真实 API 破坏，也不要使用版本豁免。
+- `engines.dsh` 是兼容性声明，不是可以复制的模板常量。每次 DSH 升级都要先按实际使用的表面审计插件，再把范围改成当前运行版本可接受的值（例如运行 0.3.0-rc.5 时为 `^0.3.0-rc.5`）；不能只改范围来掩盖真实 API 破坏，也不要使用版本豁免。
 
 ## 2. `cordis.patch.yml`
 

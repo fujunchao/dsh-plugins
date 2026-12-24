@@ -1,6 +1,6 @@
 {
   "name": "dsh-workspace-recent",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "侧边栏的项目（工作区）按最近工作时间自动排序：最近发过消息的项目自己浮到最上面，不用再一个个翻。",
   "type": "module",
   "keywords": [
@@ -23,7 +23,7 @@
   "license": "MIT",
   "engines": {
     "node": ">=20",
-    "dsh": "^0.3.0-rc.4"
+    "dsh": "^0.3.0-rc.5"
   },
   "main": "lib/index.js",
   "exports": {

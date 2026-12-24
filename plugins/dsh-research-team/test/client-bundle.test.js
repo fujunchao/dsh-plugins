@@ -29,7 +29,7 @@ async function loadClient(sandbox = {}) {
 
 test('package.json 声明内置插件配置入口依赖与版本', async () => {
   const pkg = JSON.parse(await readFile(new URL('package.json', root), 'utf8'))
-  assert.equal(pkg.version, '0.4.10')
+  assert.equal(pkg.version, '0.4.11')
   assert.equal(pkg.exports['./client'].default, './lib/client.js')
   assert.equal(pkg.dsh.client.platform, 'web')
   assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-settings'))

@@ -2,7 +2,7 @@
 
 [中文](README.md) · [English](README.en.md)
 
-一个面向 **DeepSeek Harness（DSH）`^0.3.0-rc.4`** 的开源会话管理插件。它把活动会话、归档会话和回收站集中到一个设置页中，提供可恢复的删除流程，同时不注册模型工具、不修改 Router preset，也不注入网页 DOM。
+一个面向 **DeepSeek Harness（DSH）`^0.3.0-rc.5`** 的开源会话管理插件。它把活动会话、归档会话和回收站集中到一个设置页中，提供可恢复的删除流程，同时不注册模型工具、不修改 Router preset，也不注入网页 DOM。
 
 > **默认语言：中文**　[切换到 English](README.en.md)
 
@@ -76,7 +76,7 @@
 
 | 项目 | 要求 |
 | --- | --- |
-| DSH | `^0.3.0-rc.4`（见 `package.json` 的 `engines.dsh`） |
+| DSH | `^0.3.0-rc.5`（见 `package.json` 的 `engines.dsh`） |
 | Node.js | `22.19+` 或 `24+` |
 | Profile | `web` |
 | 存储后端 | DSH Web 默认的 JSON storage/domain 组合 |

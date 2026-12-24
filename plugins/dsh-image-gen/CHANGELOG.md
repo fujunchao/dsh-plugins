@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.7 (2026-12-24)
+
+适配 DSH 0.3.0-rc.5。
+
+- `engines.dsh` 由 `^0.3.0-rc.4` 改为 `^0.3.0-rc.5`。
+- 本地 DSH 依赖升级到 `0.3.0-rc.5`（`dsh-tools` / `dsh-credentials` / `dsh-launch-environment`），
+  `@deepseek-ai/schemastery` 保持 `~3.20.0`，重新生成 lockfile。
+- 本次仅刷新兼容声明与依赖，无源码改动。
+
 ## 0.1.6 (2026-12-18)
 
 适配 DSH 0.3.0-rc.4。

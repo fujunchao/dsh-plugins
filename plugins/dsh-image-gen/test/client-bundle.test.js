@@ -27,13 +27,13 @@ async function loadPlugin() {
 
 test("package.json 声明内置插件配置入口依赖与版本", async () => {
   const pkg = JSON.parse(await readFile(new URL("package.json", root), "utf8"));
-  assert.equal(pkg.version, "0.1.6");
+  assert.equal(pkg.version, "0.1.7");
   assert.equal(pkg.exports["./client"].default, "./lib/client.js");
   assert.equal(pkg.dsh.client.platform, "web");
   assert.ok(pkg.dsh.client.inject.includes("@deepseek-ai/dsh-client-ui-settings"));
   assert.ok(pkg.dsh.client.inject.includes("@deepseek-ai/dsh-client-ui-plugin-manager"));
   const changelog = await readFile(new URL("CHANGELOG.md", root), "utf8");
-  assert.ok(changelog.includes("## 0.1.6 (2026-12-18)"));
+  assert.ok(changelog.includes("## 0.1.7 (2026-12-24)"));
 });
 
 test("客户端 bundle 同时注册 settings.section 与 plugins.item", async () => {

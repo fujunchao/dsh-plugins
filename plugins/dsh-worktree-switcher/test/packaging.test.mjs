@@ -20,7 +20,7 @@ test('package.json：bundle、client、exports、engines 与文件清单一致',
   const pkg = JSON.parse(await read('package.json'))
   assert.equal(pkg.name, 'dsh-worktree-switcher')
   assert.equal(pkg.type, 'module')
-  assert.equal(pkg.engines.dsh, '^0.3.0-rc.4')
+  assert.equal(pkg.engines.dsh, '^0.3.0-rc.5')
   assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')
   assert.equal(pkg.dsh.client.platform, 'web')
   assert.equal(pkg.dsh.client.immediately, true)

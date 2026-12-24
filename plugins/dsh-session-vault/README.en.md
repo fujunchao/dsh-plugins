@@ -2,7 +2,7 @@
 
 [中文](README.md) · [English](README.en.md)
 
-An open-source session-management plugin for **DeepSeek Harness (DSH) `^0.3.0-rc.4`**. It brings active sessions, archived sessions, and a recoverable trash area into one settings page without registering model tools, changing Router presets, or injecting into the page DOM.
+An open-source session-management plugin for **DeepSeek Harness (DSH) `^0.3.0-rc.5`**. It brings active sessions, archived sessions, and a recoverable trash area into one settings page without registering model tools, changing Router presets, or injecting into the page DOM.
 
 > **Default language: Chinese**　[切换到中文](README.md)
 
@@ -76,7 +76,7 @@ Live sessions are also retained: absence from disk alone does not prove that a s
 
 | Component | Requirement |
 | --- | --- |
-| DSH | `^0.3.0-rc.4` (see `engines.dsh` in `package.json`) |
+| DSH | `^0.3.0-rc.5` (see `engines.dsh` in `package.json`) |
 | Node.js | `22.19+` or `24+` |
 | Profile | `web` |
 | Storage | DSH Web's default JSON storage/domain composition |

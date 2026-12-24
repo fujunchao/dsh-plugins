@@ -1,6 +1,6 @@
 {
   "name": "@dsh-external/dsh-research-team",
-  "version": "0.4.10",
+  "version": "0.4.11",
   "description": "深度研究专家团：主理人 + 6 位专家多阶段编排，产出带多源引用的研究报告并写入工作区 reports/。",
   "keywords": [
     "dsh",
@@ -24,7 +24,7 @@
   "license": "MIT",
   "engines": {
     "node": ">=20",
-    "dsh": "^0.3.0-rc.4"
+    "dsh": "^0.3.0-rc.5"
   },
   "type": "module",
   "main": "./lib/index.js",
@@ -83,12 +83,12 @@
   },
   "dependencies": {
     "@deepseek-ai/cordis": "~4.2.0",
-    "@deepseek-ai/dsh-client-ui-renderer": "0.3.0-rc.4",
-    "@deepseek-ai/dsh-client-ui-settings": "0.3.0-rc.4",
-    "@deepseek-ai/dsh-llm": "0.3.0-rc.4",
-    "@deepseek-ai/dsh-subagent": "0.3.0-rc.4",
-    "@deepseek-ai/dsh-tools": "0.3.0-rc.4",
-    "@deepseek-ai/dsh-util-values": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-ui-renderer": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-client-ui-settings": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-subagent": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-util-values": "0.3.0-rc.5",
     "@deepseek-ai/schemastery": "~3.20.0"
   },
   "peerDependencies": {

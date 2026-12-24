@@ -1,6 +1,6 @@
 {
   "name": "dsh-clean-route",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "净化路由：按规则表剔除系统提示词里会被上游识别为 DSH 指纹的段落，工具声明原样透传。",
   "keywords": [
     "dsh",
@@ -23,7 +23,7 @@
   "license": "MIT",
   "engines": {
     "node": ">=20",
-    "dsh": "^0.3.0-rc.4"
+    "dsh": "^0.3.0-rc.5"
   },
   "type": "module",
   "main": "lib/index.js",
