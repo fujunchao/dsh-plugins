@@ -425,6 +425,136 @@ test('宿主两种失败形状都收口成 failure.code（撤销的 stale 才不
   }
 })
 
+test('新会话默认：切换提供商后模型下拉的显示值与状态一致，选好后「保存为默认」可点', async () => {
+  const entry = await loadEntry()
+  const live = liveReact()
+  const { exportsObject, localeCalls } = install(entry, live.react)
+  // 新键也要在字典里有中文；直接看注册进去的词典，顺便守住 zh / en 对齐。
+  const { dictionaries } = localeCalls[0]
+  assert.equal(typeof dictionaries.zh.defaultsNeedSelection, 'string')
+  assert.equal(typeof dictionaries.en.defaultsNeedSelection, 'string')
+
+  const originalFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url: String(url), body: JSON.parse(options.body) })
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        state: {
+          defaults: { provider: 'magpie', model: 'deepseek-flash', reasoningEffort: 'max' },
+          teamDefaultEnabled: true,
+          carryEffort: true,
+          taskFirstHint: true,
+        },
+      }),
+    }
+  }
+  try {
+    const { DefaultsBlock } = exportsObject.__internals
+    const t = (key) => key
+    const props = {
+      t,
+      state: {
+        defaults: { provider: 'cli', model: 'gemini-4-neon-cc-format', reasoningEffort: 'xhigh' },
+        teamDefaultEnabled: true,
+        carryEffort: true,
+        taskFirstHint: true,
+      },
+      providers: {
+        revision: 3,
+        providers: [
+          {
+            id: 'cli',
+            models: [{ id: 'gemini-4-neon-cc-format', reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh' } }],
+          },
+          {
+            id: 'magpie',
+            models: [{ id: 'deepseek-flash' }, { id: 'deepseek-pro' }],
+          },
+          { id: 'empty', models: [] },
+        ],
+      },
+      levels: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
+      caps: { settings: true, llm: true, agentTeams: true },
+      onState: () => {},
+    }
+
+    const render = () => {
+      live.begin()
+      return flatten(expand(DefaultsBlock(props)))
+    }
+    const selectsOf = (nodes) => nodes.filter((node) => node.type === 'select')
+    const buttonOf = (nodes) => nodes.find((node) => node.type === 'button' && texts(node).includes('saveDefaults'))
+    /** 下拉的 value 必须在它自己的选项里，否则浏览器会显示第一个选项而状态是空串。 */
+    const assertValuesMatchOptions = (nodes) => {
+      for (const select of selectsOf(nodes)) {
+        const values = flatten(select)
+          .filter((node) => node.type === 'option')
+          .map((option) => option.props.value)
+        assert.ok(values.includes(select.props.value), `下拉值 ${JSON.stringify(select.props.value)} 必须在选项 ${JSON.stringify(values)} 里`)
+      }
+    }
+
+    // 1. 初始：停在宿主回报的默认值上，没有改动 → 保存置灰、没有「未保存」标签
+    let nodes = render()
+    assert.deepEqual(selectsOf(nodes).map((node) => node.props.value), ['cli', 'gemini-4-neon-cc-format', 'xhigh'])
+    assertValuesMatchOptions(nodes)
+    assert.equal(buttonOf(nodes).props.disabled, true)
+    assert.ok(!texts(nodes).includes('unsaved'))
+
+    // 2. 切到 magpie：模型自动落到新提供商的第一个真实模型，而不是状态为空却显示 deepseek-flash
+    selectsOf(nodes)[0].props.onChange({ target: { value: 'magpie' } })
+    nodes = render()
+    assert.deepEqual(selectsOf(nodes).map((node) => node.props.value), ['magpie', 'deepseek-flash', 'xhigh'])
+    assertValuesMatchOptions(nodes)
+    assert.ok(texts(nodes).includes('unsaved'))
+    assert.equal(buttonOf(nodes).props.disabled, false, '只换提供商后保存按钮就应可点，不再假性置灰')
+
+    // 3. 切回已保存默认的提供商：模型与档位一并还原，回到干净状态
+    selectsOf(nodes)[0].props.onChange({ target: { value: 'cli' } })
+    nodes = render()
+    assert.deepEqual(selectsOf(nodes).map((node) => node.props.value), ['cli', 'gemini-4-neon-cc-format', 'xhigh'])
+    assert.equal(buttonOf(nodes).props.disabled, true)
+    assert.ok(!texts(nodes).includes('unsaved'))
+
+    // 4. 复现用户操作：cli → magpie，档位改成 max → 保存按钮可点，点击后按契约发出请求
+    selectsOf(nodes)[0].props.onChange({ target: { value: 'magpie' } })
+    nodes = render()
+    selectsOf(nodes)[2].props.onChange({ target: { value: 'max' } })
+    nodes = render()
+    assert.deepEqual(selectsOf(nodes).map((node) => node.props.value), ['magpie', 'deepseek-flash', 'max'])
+    assertValuesMatchOptions(nodes)
+    const save = buttonOf(nodes)
+    assert.equal(save.props.disabled, false)
+    assert.ok(texts(nodes).includes('unsaved'))
+    save.props.onClick()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(requests.length, 1)
+    assert.match(requests[0].url, /\/model-tuning\/defaults$/)
+    assert.deepEqual(requests[0].body, { provider: 'magpie', model: 'deepseek-flash', reasoningEffort: 'max' })
+
+    // 5. 新提供商一个模型都没有：模型显示占位项（值仍是空串），并明说还差什么，不再让人对着置灰按钮猜
+    const current = render()
+    selectsOf(current)[0].props.onChange({ target: { value: 'empty' } })
+    nodes = render()
+    const selects = selectsOf(nodes)
+    assert.equal(selects[1].props.value, '')
+    assert.deepEqual(
+      flatten(selects[1]).filter((node) => node.type === 'option').map((option) => option.props.value),
+      [''],
+    )
+    assertValuesMatchOptions(nodes)
+    assert.equal(buttonOf(nodes).props.disabled, true)
+    assert.ok(texts(nodes).includes('defaultsNeedSelection'))
+    assert.ok(texts(nodes).includes('unsaved'))
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 test('模型行编辑：表单取自存量模型，请求体同时带旧 id 与新 id（改名靠这个差）', async () => {
   const { modelFormFromModel, modelEditBody } = await internals()
   const model = {

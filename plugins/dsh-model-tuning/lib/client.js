@@ -103,6 +103,9 @@ window.__ModuleLoader__.load({
       modelLabel: "模型",
       effortLabel: "思考档位",
       followModel: "跟随模型默认",
+      chooseProvider: "请选择提供商",
+      chooseModel: "请选择模型",
+      defaultsNeedSelection: "先选好提供商与模型，才能保存为默认",
       dshDefaultTitle: "DSH 当前默认",
       dshDefaultNote: "会话内换模型会改写 DSH 默认，但不会改写这里设置的插件默认。",
       dshDefaultUnset: "主机还没报告当前默认",
@@ -297,6 +300,9 @@ window.__ModuleLoader__.load({
       modelLabel: "Model",
       effortLabel: "Thinking tier",
       followModel: "Follow the model default",
+      chooseProvider: "Select a provider",
+      chooseModel: "Select a model",
+      defaultsNeedSelection: "Pick a provider and a model before saving as default",
       dshDefaultTitle: "DSH's current default",
       dshDefaultNote: "Switching models inside a session rewrites DSH's default, but never the plugin default set here.",
       dshDefaultUnset: "The host has not reported a current default yet",
@@ -986,9 +992,9 @@ window.__ModuleLoader__.load({
     function DefaultsBlock(props) {
       const { t, state, providers, levels, caps, onState } = props;
       const stored = state.defaults ?? null;
-      const storedProvider = stored === null ? "" : stored.provider;
-      const storedModel = stored === null ? "" : stored.model;
-      const storedEffort = stored === null || stored.reasoningEffort === null ? "" : stored.reasoningEffort;
+      const storedProvider = stored !== null && typeof stored.provider === "string" ? stored.provider : "";
+      const storedModel = stored !== null && typeof stored.model === "string" ? stored.model : "";
+      const storedEffort = stored !== null && typeof stored.reasoningEffort === "string" ? stored.reasoningEffort : "";
 
       const [form, setForm] = useState({ provider: storedProvider, model: storedModel, effort: storedEffort });
       const [busy, setBusy] = useState(false);
@@ -1010,7 +1016,43 @@ window.__ModuleLoader__.load({
         modelOptions.push({ value: form.model, label: form.model });
       }
 
+      // 空值必须在下拉里有自己的选项：否则 <select value=""> 在浏览器里会**视觉上**落到第一个真实选项，
+      // 表单状态却还是 ""——用户看到的模型和实际值对不上，保存按钮因此点不动（有未保存改动却置灰）。
+      const providerSelectOptions = form.provider === ""
+        ? [{ value: "", label: t("chooseProvider") }].concat(providerOptions)
+        : providerOptions;
+      const modelSelectOptions = form.model === ""
+        ? [{ value: "", label: modelOptions.length === 0 ? t("noModels") : t("chooseModel") }].concat(modelOptions)
+        : modelOptions;
+
+      const incomplete = form.provider === "" || form.model === "";
       const dirty = form.provider !== storedProvider || form.model !== storedModel || form.effort !== storedEffort;
+
+      /**
+       * 切换提供商：模型必须换成新提供商里**真实存在**的那一个，不能留空让下拉视觉上显示第一个。
+       * - 切回已保存默认的那个提供商：模型还在就一并还原默认档位（回到干净状态）；
+       * - 新提供商也有当前选中的模型 id：保留；
+       * - 否则取新提供商的第一个模型；一个模型都没有时才是空（下拉会显示占位项）。
+       */
+      const changeProvider = (value) => {
+        if (providers === null) {
+          setForm({ ...form, provider: value, model: "" });
+          return;
+        }
+        const found = providerList.find((provider) => provider.id === value);
+        const nextModels = found === undefined || !Array.isArray(found.models) ? EMPTY : found.models;
+        const hasModel = (id) => nextModels.some((entry) => entry.id === id);
+        let model = "";
+        if (value === storedProvider && storedModel !== "" && hasModel(storedModel)) {
+          model = storedModel;
+        } else if (form.model !== "" && hasModel(form.model)) {
+          model = form.model;
+        } else if (nextModels.length > 0) {
+          model = nextModels[0].id;
+        }
+        const effort = value === storedProvider && model === storedModel ? storedEffort : form.effort;
+        setForm({ provider: value, model, effort });
+      };
 
       const save = async () => {
         setBusy(true);
@@ -1056,14 +1098,14 @@ window.__ModuleLoader__.load({
             { label: t("providerLabel") },
             providers === null
               ? h(TextInput, { value: form.provider, mono: true, onChange: (value) => setForm({ ...form, provider: value, model: "" }) })
-              : h(Select, { value: form.provider, options: providerOptions, onChange: (value) => setForm({ ...form, provider: value, model: "" }) }),
+              : h(Select, { value: form.provider, options: providerSelectOptions, onChange: changeProvider }),
           ),
           h(
             Field,
             { label: t("modelLabel") },
             providers === null
               ? h(TextInput, { value: form.model, mono: true, onChange: (value) => setForm({ ...form, model: value }) })
-              : h(Select, { value: form.model, options: modelOptions, onChange: (value) => setForm({ ...form, model: value }) }),
+              : h(Select, { value: form.model, options: modelSelectOptions, onChange: (value) => setForm({ ...form, model: value }) }),
           ),
           h(
             Field,
@@ -1081,12 +1123,13 @@ window.__ModuleLoader__.load({
           { className: "mt-actions" },
           h(Button, {
             primary: true,
-            disabled: busy || !dirty || form.provider === "" || form.model === "",
+            disabled: busy || !dirty || incomplete,
             onClick: () => {
               void save();
             },
           }, busy ? t("saving") : t("saveDefaults")),
           dirty ? h(Tag, { kind: "warn" }, t("unsaved")) : null,
+          incomplete ? h("span", { className: "mt-hint" }, t("defaultsNeedSelection")) : null,
         ),
         notice === null ? null : h(Msg, { kind: notice.kind }, notice.text),
         h(
@@ -3088,6 +3131,7 @@ window.__ModuleLoader__.load({
       undoActionText: undoActionText,
       undoNoticeText: undoNoticeText,
       needsUncheckedConfirm: needsUncheckedConfirm,
+      DefaultsBlock: DefaultsBlock,
       EditModelForm: EditModelForm,
       EditProviderForm: EditProviderForm,
     };

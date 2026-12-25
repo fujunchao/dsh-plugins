@@ -1,6 +1,6 @@
 {
   "name": "dsh-model-tuning",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "模型调校：每个模型的思考等级（含 Gemini xhigh 补丁托管）、新会话默认模型与档位、新会话默认开启智能体团队、换模型时保持档位。",
   "keywords": [
     "dsh",
