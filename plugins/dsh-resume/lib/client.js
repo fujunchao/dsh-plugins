@@ -120,10 +120,12 @@ window.__ModuleLoader__.load({
       '.rs-tip-cause{color:var(--dsw-alias-label-secondary);}',
       '.rs-tip-hint{color:var(--dsw-alias-label-secondary);opacity:.75;}',
       '.rs-tip-error{color:var(--dsw-alias-state-error-primary);}',
+      // 0.4.0-rc.1 起 Chat 正文消息列会把 --dsh-chat-content-width 重置为 initial，
+      // conversation.chat.node 里的内容读不到它；直接跟随消息列宽度（100%）。
       '.rs-row{display:flex;align-items:center;gap:8px;margin:6px 0 2px;padding:6px 10px;border-radius:10px;',
       'background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);',
       'font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary);',
-      'max-width:var(--dsh-chat-content-width,748px);box-sizing:border-box;animation:rs-pop .14s ease-out;}',
+      'max-width:100%;box-sizing:border-box;animation:rs-pop .14s ease-out;}',
       '.rs-row-glyph{display:inline-flex;flex:none;color:var(--dsw-alias-brand-primary);}',
       '.rs-row-text{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
       '.rs-row-err{color:var(--dsw-alias-state-error-primary);}',

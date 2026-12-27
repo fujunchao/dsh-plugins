@@ -20,7 +20,7 @@ test('package.json：bundle、client、exports、engines 与文件清单一致',
   const pkg = JSON.parse(await read('package.json'))
   assert.equal(pkg.name, 'dsh-worktree-switcher')
   assert.equal(pkg.type, 'module')
-  assert.equal(pkg.engines.dsh, '^0.3.0-rc.5')
+  assert.equal(pkg.engines.dsh, '^0.4.0-rc.1')
   assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')
   assert.equal(pkg.dsh.client.platform, 'web')
   assert.equal(pkg.dsh.client.immediately, true)
@@ -77,7 +77,8 @@ test('icon.svg：自包含、36×36、无脚本/外链/文字，体积合规', a
 
 test('README 说明了入口、行为与限制', async () => {
   const readme = await read('README.md')
-  for (const needle of ['工作树切换器', 'conversation.hero.options', 'git worktree', '已知限制', 'npm test']) {
+  for (const needle of ['工作树切换器', 'conversation.hero.options', 'worktree-ui.option', 'git worktree', '已知限制', 'npm test']) {
     assert.ok(readme.includes(needle), `README 缺少：${needle}`)
   }
+  assert.equal(readme.includes('forge-panel.worktree'), false, 'README 不应再写旧版遮罩 id')
 })

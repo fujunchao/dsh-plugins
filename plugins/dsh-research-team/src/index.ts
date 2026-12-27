@@ -17,7 +17,7 @@ import { join } from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import { createCard, nowDate, type CitationFormat, type ExecutionMode, type OutputFormat, type ResearchCard, type TimeRange } from './card.js'
 import { ResearchInterrupted, runResearch, reviseChapter, type RunTracker } from './orchestrator.js'
-import { dispatchMember, type AppContext } from './dispatch.js'
+import { dispatchMember, parseFrame, parseReview, type AppContext } from './dispatch.js'
 import * as plans from './plans.js'
 import { findResumableByTopic, loadCheckpoint, saveCheckpoint } from './checkpoint.js'
 import * as status from './status.js'
@@ -59,8 +59,8 @@ export const Config = z.object({
 }
 
 /** Write the report(s) under the workspace; returns md (and optional html) paths. */
-async function writeReports(ctx: Context & AppContext, exec: unknown, config: Config, card: ResearchCard): Promise<{ mdPath: string; htmlPath?: string }> {
-  const wsRoot = resolveWorkspaceRoot(ctx, exec)
+async function writeReports(ctx: Context & AppContext, agent: unknown, config: Config, card: ResearchCard): Promise<{ mdPath: string; htmlPath?: string }> {
+  const wsRoot = resolveWorkspaceRoot(ctx, agent)
   const slug = slugify(card.title ?? card.topic)
   const dir = join(wsRoot, config.reportsDir)
   await mkdir(dir, { recursive: true })
@@ -483,19 +483,7 @@ export function apply(ctx: Context & AppContext, config: Config): void {
         else if (outcome) status.memberSettled(run, label, outcome)
       }
 
-      const REVIEW_SCHEMA = {
-        type: 'object',
-        properties: {
-          verdict: { type: 'string', enum: ['PASS', 'REVISE'] },
-          must_fix: { type: 'array', items: { type: 'string' } },
-          suggestions: { type: 'array', items: { type: 'string' } },
-          carry_over: { type: 'array', items: { type: 'string' } },
-        },
-        required: ['verdict', 'must_fix', 'suggestions', 'carry_over'],
-        additionalProperties: false,
-      }
-
-      type Spec = { role: Parameters<typeof dispatchMember>[1]['role']; label: string; task: string; forceJson?: boolean; outputSchema?: Record<string, unknown> }
+      type Spec = { role: Parameters<typeof dispatchMember>[1]['role']; label: string; task: string; forceJson?: boolean }
       let spec: Spec
       const timeRange = (args.timeRange ?? 'last_2_years') as string
       switch (action) {
@@ -516,7 +504,7 @@ export function apply(ctx: Context & AppContext, config: Config): void {
         case 'review':
           if (!args.draft) throw new Error('review 需要 draft')
           spec = {
-            role: 'draft-reviewer', label: '明鉴秋·单稿审查', forceJson: true, outputSchema: REVIEW_SCHEMA,
+            role: 'draft-reviewer', label: '明鉴秋·单稿审查', forceJson: true,
             task: `【current_round】1/3\n${args.requirements ? `【章节任务】${args.requirements}\n` : ''}\n【待审草稿】\n${args.draft}\n\n请按 6 维标准审查，输出 JSON（verdict/must_fix/suggestions/carry_over）。`,
           }
           break
@@ -531,17 +519,6 @@ export function apply(ctx: Context & AppContext, config: Config): void {
           if (!args.title || !args.chaptersText) throw new Error('frame 需要 title 和 chaptersText')
           spec = {
             role: 'report-writer', label: '程文成·框架撰写', forceJson: true,
-            outputSchema: {
-              type: 'object',
-              properties: {
-                table_of_contents: { type: 'string' },
-                introduction: { type: 'string' },
-                conclusion: { type: 'string' },
-                sources: { type: 'array', items: { type: 'string' } },
-              },
-              required: ['table_of_contents', 'introduction', 'conclusion', 'sources'],
-              additionalProperties: false,
-            },
             task: `【报告标题】${args.title}\n\n【各章节正文】\n${args.chaptersText}\n\n请产出 JSON：table_of_contents / introduction / conclusion / sources（APA 去重排序）。引言引出问题、结论回答问题，引用只用章节已有来源。`,
           }
           break
@@ -559,21 +536,33 @@ export function apply(ctx: Context & AppContext, config: Config): void {
       try {
         progress(`▶ ${spec.label}（${action}）`)
         settle(spec.label, true)
-        const r = await dispatchMember(ctx, { parent: exec.agent, signal: exec.signal, role: spec.role, label: `🔬 [深度研究] ${spec.label}`, task: spec.task, ...(spec.forceJson ? { forceJson: true } : {}), ...(spec.outputSchema ? { outputSchema: spec.outputSchema } : {}) })
+        const r = await dispatchMember(ctx, { parent: exec.agent, signal: exec.signal, role: spec.role, label: `🔬 [深度研究] ${spec.label}`, task: spec.task, ...(spec.forceJson ? { forceJson: true } : {}) })
         settle(spec.label, false, r.ok ? 'ok' : (r.stopReason === 'timeout' ? 'timeout' : 'error'))
         if (!r.ok && !r.text) {
           throw new Error(`${spec.label} 未完成（${r.diagnostic ?? r.stopReason}）`)
         }
         let verdict: string | undefined
+        let structured: Record<string, unknown> | undefined
         if (action === 'review') {
           try {
-            const parsed = (r.structured ?? JSON.parse(r.text)) as { verdict?: string }
+            // rc.1 无 outputSchema/result.structured：从最终文本解析并轻校验；失败不崩，verdict 留空。
+            const parsed = parseReview(r.text)
             verdict = parsed.verdict
-          } catch { verdict = undefined }
+            structured = { ...parsed }
+          } catch {
+            verdict = undefined
+            structured = undefined
+          }
+        } else if (action === 'frame') {
+          try {
+            structured = { ...parseFrame(r.text) }
+          } catch {
+            structured = undefined
+          }
         }
         progress(`✅ ${spec.label} 完成${verdict ? `（${verdict}）` : ''}`)
         status.finishRun(run, {})
-        return { ok: true, action, member: spec.label, text: r.text, verdict: verdict ?? '', ...(r.structured === undefined ? {} : { structured: r.structured as JsonValue }), error: '' }
+        return { ok: true, action, member: spec.label, text: r.text, verdict: verdict ?? '', ...(structured === undefined ? {} : { structured: structured as unknown as JsonValue }), error: '' }
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e)
         progress(`❌ 失败：${msg}`)
@@ -616,15 +605,46 @@ function defaultTimeRange(topic: string): TimeRange {
   return 'last_2_years'
 }
 
-/** 当前会话工作区根：registry 命中会话 → 最后一个 workspace → 回退 cwd。 */
-function resolveWorkspaceRoot(ctx: Context & { workspaceRegistry?: { list(): { path: string }[] } }, agent: unknown): string {
+/** rc.1 workspace registry surface used to resolve the report root (Workspace.path is gone). */
+export interface WorkspaceRootRegistryLike {
+  list(): readonly {
+    sessionIds?: readonly unknown[]
+    defaultEnvironmentId?: unknown
+  }[]
+  environments?: {
+    mainDirectory(id: unknown): string
+  }
+}
+
+/**
+ * 当前会话工作区根。
+ *
+ * rc.1 的 Workspace 不再暴露 `.path`：主目录改由
+ * `ctx.workspaceRegistry.environments.mainDirectory(ws.defaultEnvironmentId)` 取得。
+ * 选工作区顺序：先按 `agent.session.id` 命中 `sessionIds`，否则取最后一项；
+ * 兜底 `agent.session.header.cwd`（Agent.session.header.cwd），最后 `process.cwd()`。
+ */
+export function resolveWorkspaceRoot(
+  ctx: Context & { workspaceRegistry?: WorkspaceRootRegistryLike },
+  agent: unknown,
+): string {
   try {
-    const list = ctx.workspaceRegistry?.list?.() ?? []
-    const last = list[list.length - 1]
-    if (last?.path) return last.path
-  } catch { /* registry 未就绪 */ }
-  const cwd = (agent as { session?: { cwd?: string } } | undefined)?.session?.cwd
-  return cwd || process.cwd()
+    const registry = ctx.workspaceRegistry
+    const list = registry?.list?.() ?? []
+    const sessionId = (agent as { session?: { id?: string } } | undefined)?.session?.id
+    const wanted = typeof sessionId === 'string' && sessionId !== '' ? sessionId : undefined
+    const matched = wanted === undefined
+      ? undefined
+      : list.find((workspace) => Array.isArray(workspace.sessionIds) && workspace.sessionIds.map(String).includes(wanted))
+    const workspace = matched ?? list[list.length - 1]
+    const environmentId = workspace?.defaultEnvironmentId
+    if (environmentId !== undefined && environmentId !== null) {
+      const directory = registry?.environments?.mainDirectory?.(environmentId)
+      if (typeof directory === 'string' && directory !== '') return directory
+    }
+  } catch { /* registry 未就绪 / 环境记录缺失 → 回退 header.cwd */ }
+  const cwd = (agent as { session?: { header?: { cwd?: string } } } | undefined)?.session?.header?.cwd
+  return typeof cwd === 'string' && cwd !== '' ? cwd : process.cwd()
 }
 
 function slugify(title: string): string {

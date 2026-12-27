@@ -2072,9 +2072,9 @@ export function readRender(_args, value) {
 /**
  * 上下文压力提醒的分界点。
  *
- * `dsh-compaction-basic` 的自动压缩默认阈值是 0.8（源码 `:15` 的
- * `DEFAULT_THRESHOLD_RATIO = .8`），到 0.8 再记就晚了——压缩随时发生。0.6 提醒，
- * 留出把话说完的余量。
+ * `dsh-compaction-basic` 的自动压缩默认阈值在 DSH 0.4.0-rc.1 是 0.9（源码
+ * `DEFAULT_THRESHOLD_RATIO = .9`；0.3.0-rc.5 为 .8）。到阈值再记就晚了——压缩随时
+ * 发生。0.6 提醒仍早于压缩阈值，留出把话说完的余量。
  */
 export const PRESSURE_HINT_RATIO = 0.6;
 

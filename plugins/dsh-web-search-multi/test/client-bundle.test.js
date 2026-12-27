@@ -39,10 +39,12 @@ test("客户端 bundle 在 settings.section 与 plugins.item 各注册一个入�
     assert.equal(id, "react");
     return react;
   });
+  // DSH 0.4.0-rc.1 起关联服务键用冒号分隔；属性访问仍是 ctx.remote.credentials（见下方 fake ctx）。
   assert.deepEqual(
     [...plugin.inject],
-    ["slots", "locale", "remote", "remote.credentials", "configForms"],
+    ["slots", "locale", "remote", "remote:credentials", "configForms"],
   );
+  assert.ok(!plugin.inject.some((key) => key.includes(".")), "inject 里不应再有以点号分隔的关联服务键");
 
   const registrations = [];
   const scope = {

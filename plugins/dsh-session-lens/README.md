@@ -18,6 +18,8 @@ DSH 官方的会话工具（`session_search` / `session_event_read` / …）按 
 
 ### 为什么默认不跨项目
 
+> DSH 0.4.0-rc.1 起 `Workspace.path` 被移除，`session_projects` 改为读取工作区的 `defaultEnvironmentId` → `environments.mainDirectory()` 作为主目录；旧宿主仍回退 `workspace.path`。
+
 跨项目访问**必须显式**（`scope: "all"`）。这不是安全闸门——沙箱只管写不管读，模型用 bash 本来就能读到任何会话文件——而是**意图可见性**：每次跨区都在 transcript 里留下 `scope: "all"`，模型不会不声不响地把别的项目塞进你的上下文。
 
 ### 阅读是按“步”寻址的

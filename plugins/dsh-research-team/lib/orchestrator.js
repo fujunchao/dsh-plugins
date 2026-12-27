@@ -15,7 +15,7 @@
  * member dispatch failure ⇒ one retry (in dispatch.ts) ⇒ per-phase degrade;
  * round 3 review is a forced PASS with carry-over warnings.
  */
-import { dispatchMember, extractJson } from './dispatch.js';
+import { dispatchMember, parseFrame, parseOutline, parseReview, } from './dispatch.js';
 import { cardDigest, nowDate } from './card.js';
 import { assessDraft } from './assess.js';
 import { readdir, readFile, stat } from 'node:fs/promises';
@@ -28,41 +28,6 @@ const MIN_CHAPTER_SOURCES = 5;
 const SERIAL_MAX_SECTIONS = 5;
 /** 成稿质量门：章节成稿最短长度（原协议 800-1500 字/章）。 */
 const CHAPTER_MIN_CHARS = 800;
-const OUTLINE_SCHEMA = {
-    type: 'object',
-    properties: {
-        title: { type: 'string' },
-        date: { type: 'string' },
-        sections: { type: 'array', items: { type: 'string' } },
-        rationale: { type: 'string' },
-        /** 季要纲判定的章节独立性（原版协议中主理人的并行判断，由大纲产出者承担）. */
-        parallel: { type: 'boolean' },
-    },
-    required: ['title', 'date', 'sections', 'rationale', 'parallel'],
-    additionalProperties: false,
-};
-const FRAME_SCHEMA = {
-    type: 'object',
-    properties: {
-        table_of_contents: { type: 'string' },
-        introduction: { type: 'string' },
-        conclusion: { type: 'string' },
-        sources: { type: 'array', items: { type: 'string' } },
-    },
-    required: ['table_of_contents', 'introduction', 'conclusion', 'sources'],
-    additionalProperties: false,
-};
-const REVIEW_SCHEMA = {
-    type: 'object',
-    properties: {
-        verdict: { type: 'string', enum: ['PASS', 'REVISE'] },
-        must_fix: { type: 'array', items: { type: 'string' } },
-        suggestions: { type: 'array', items: { type: 'string' } },
-        carry_over: { type: 'array', items: { type: 'string' } },
-    },
-    required: ['verdict', 'must_fix', 'suggestions', 'carry_over'],
-    additionalProperties: false,
-};
 /**
  * Thrown when the pipeline observes an aborted exec signal: the card keeps
  * everything already produced and the run resumes from its checkpoint —
@@ -339,16 +304,11 @@ export async function runResearch(ctx, card, parent, signal, progress, track, op
         P(2, `▶ Phase 2/5 大纲规划 — 季要纲 (research-planner)${opts?.outlineFeedback ? '（按用户反馈修订大纲）' : ''}`);
         const feedbackNote = opts?.outlineFeedback ? `\n\n【用户对上一版大纲的反馈（必须吸收）】\n${opts.outlineFeedback}` : '';
         const outlineTask = `${cardDigest(card)}${feedbackNote}\n\n请基于 Phase 1 初调摘要${opts?.outlineFeedback ? '和用户反馈' : ''}规划报告章节大纲。max_sections=${card.maxSections}。同时判定章节独立性：若各章主题彼此独立、无需前后文传递（如并列的维度/方案/市场），parallel=true（并行调研，更快）；若存在递进/依赖关系需要上一章结论，parallel=false（串行调研，跨章上下文传递）。输出 JSON（title/date/sections/rationale/parallel）。`;
-        const outlineRaw = await D('research-planner', '季要纲·大纲规划', outlineTask, {
-            forceJson: true,
-            outputSchema: OUTLINE_SCHEMA,
-        });
+        const outlineRaw = await D('research-planner', '季要纲·大纲规划', outlineTask, { forceJson: true });
         let outline;
         try {
-            const parsed = (outlineRaw.structured ?? extractJson(outlineRaw.text));
-            if (!parsed?.title || !Array.isArray(parsed.sections) || parsed.sections.length === 0)
-                throw new Error('empty outline');
-            outline = parsed;
+            // rc.1 的 dsh-subagent 不再支持 outputSchema/result.structured：统一从最终文本解析并轻校验。
+            outline = parseOutline(outlineRaw.text);
         }
         catch {
             // 降级：编排器基于初调摘要生成简化 3 章占位大纲（原协议降级表）；独立性未判定
@@ -513,13 +473,10 @@ export async function executePhases(ctx, card, parent, signal, progress, track, 
                         s.feedback ? `\n【上一轮审稿意见】\n${s.feedback}` : '',
                         s.revisionNote ? `\n【上一轮修订说明】\n${s.revisionNote}` : '',
                     ].join('\n');
-                    const review = await D('draft-reviewer', `明鉴秋·第${s.index}章R${round}`, reviewTask, {
-                        forceJson: true,
-                        outputSchema: REVIEW_SCHEMA,
-                    });
+                    const review = await D('draft-reviewer', `明鉴秋·第${s.index}章R${round}`, reviewTask, { forceJson: true });
                     let verdictJson;
                     try {
-                        verdictJson = (review.structured ?? extractJson(review.text));
+                        verdictJson = parseReview(review.text);
                     }
                     catch {
                         // 审稿解析失败 → 视为超时降级：PASS 并记录
@@ -636,14 +593,11 @@ export async function executePhases(ctx, card, parent, signal, progress, track, 
         const frameTask = `${cardDigest(card)}\n\n【各章节正文（已通过审稿）】\n${chaptersBody}\n\n请按你的 4 步任务产出 JSON：table_of_contents / introduction / conclusion / sources（APA 去重排序，目标 ≥20 来源）。`;
         let frame;
         let frameDegraded = false;
-        const frameRaw = await D('report-writer', '程文成·报告框架', frameTask, {
-            forceJson: true,
-            outputSchema: FRAME_SCHEMA,
-        });
+        const frameRaw = await D('report-writer', '程文成·报告框架', frameTask, { forceJson: true });
         try {
             if (!frameRaw.ok && !frameRaw.text)
                 throw new Error(frameRaw.diagnostic ?? frameRaw.stopReason);
-            frame = (frameRaw.structured ?? extractJson(frameRaw.text));
+            frame = parseFrame(frameRaw.text);
         }
         catch (e) {
             // 超时降级：简易占位框架（目录=大纲、引言/结论占位、参考文献=来源池），Phase 5 继续
@@ -771,10 +725,10 @@ export async function reviseChapter(ctx, card, parent, signal, progress, track, 
             `\n【current_round】${round}/${MAX_REVIEW_ROUNDS}${forced ? '（强制通过轮）' : ''}`,
             `\n【审查对象】仅审查本消息内嵌的【待审草稿】；不要读取工作区文件。`,
             `\n【待审草稿】\n${s.draft}`,
-        ].join('\n'), { forceJson: true, outputSchema: REVIEW_SCHEMA });
+        ].join('\n'), { forceJson: true });
         let verdictJson;
         try {
-            verdictJson = (review.structured ?? extractJson(review.text));
+            verdictJson = parseReview(review.text);
         }
         catch {
             verdictJson = { verdict: 'PASS', must_fix: [], suggestions: [], carry_over: ['审稿输出解析失败，视为通过'] };

@@ -93,8 +93,41 @@ test("429 类失败会写一条可操作的诊断，且不改任何决策", asyn
   const assemble = ctx.handlers.get("system-prompt/assemble")?.[0];
   await assemble(assembly(), { modelSelection: { provider: "google", model: "gemini-4-hydrogen" } }, async () => assembly());
 
-  const requestError = ctx.handlers.get("agent/request-error")?.[0];
-  const action = await requestError({ provider: "google", failure: { code: "RATE_LIMIT" } }, async () => "next-action");
+  // 0.4.0-rc.1 起事件改名为 agent/request-finish：每次请求尝试结束都会派发，失败信息在
+  // reason.failure，调用配置在 config。旧事件名不应再被监听。
+  assert.equal(ctx.handlers.get("agent/request-error"), undefined);
+  const requestFinish = ctx.handlers.get("agent/request-finish")?.[0];
+  assert.equal(typeof requestFinish, "function");
+
+  const warningsBefore = ctx.warnings.length;
+  // 成功的尝试也走这个事件：只透传 next() 的结果，不写诊断。
+  const completed = await requestFinish(
+    { config: { provider: "google", model: "gemini-4-hydrogen" }, reason: { kind: "completed" } },
+    async () => "next-action",
+  );
+  assert.equal(completed, "next-action");
+  assert.equal(ctx.warnings.length, warningsBefore, "成功尝试不应写 429 诊断");
+
+  // 非可疑失败 code 同样只透传。
+  const otherFailure = await requestFinish(
+    { config: { provider: "google", model: "gemini-4-hydrogen" }, reason: { kind: "error", failure: { code: "CONTEXT_LENGTH" } } },
+    async () => "next-action",
+  );
+  assert.equal(otherFailure, "next-action");
+  assert.equal(ctx.warnings.length, warningsBefore, "非可疑 code 不应写 429 诊断");
+
+  // 仅 reason.kind === "error" 才诊断为上游拒绝；aborted 即使带 failure 也不写 429 诊断。
+  const aborted = await requestFinish(
+    { config: { provider: "google", model: "gemini-4-hydrogen" }, reason: { kind: "aborted", failure: { code: "RATE_LIMIT" } } },
+    async () => "next-action",
+  );
+  assert.equal(aborted, "next-action");
+  assert.equal(ctx.warnings.length, warningsBefore, "aborted 不应写 429 诊断");
+
+  const action = await requestFinish(
+    { config: { provider: "google", model: "gemini-4-hydrogen" }, reason: { kind: "error", failure: { code: "RATE_LIMIT", message: "429" } } },
+    async () => "next-action",
+  );
   assert.equal(action, "next-action");
   assert.ok(ctx.warnings.some((warning) => warning.includes("疑似提示词指纹拦截")), "应写出疑似指纹拦截的诊断");
   assert.ok(ctx.warnings.some((warning) => warning.includes("gemini-4-hydrogen")));

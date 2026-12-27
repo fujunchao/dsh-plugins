@@ -481,9 +481,9 @@ test("pressureHintText 本轮已记过就改成「继续」", () => {
   assert.ok(!text.includes("现在就先用 memory_write"));
 });
 
-test("PRESSURE_HINT_RATIO 早于自动压缩阈值 0.8", () => {
-  // dsh-compaction-basic 的默认 thresholdRatio 是 .8；提醒必须早于它。
-  assert.ok(host.PRESSURE_HINT_RATIO < 0.8);
+test("PRESSURE_HINT_RATIO 早于自动压缩阈值 0.9", () => {
+  // dsh-compaction-basic 在 DSH 0.4.0-rc.1 的默认 thresholdRatio 是 .9（0.3.0-rc.5 为 .8）；0.6 提醒仍必须早于它。
+  assert.ok(host.PRESSURE_HINT_RATIO < 0.9);
 });
 
 test("checkupRender 在干净时说没发现问题", () => {

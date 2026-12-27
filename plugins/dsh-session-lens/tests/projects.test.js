@@ -5,6 +5,7 @@ import {
   buildProjectIndex,
   matchProjects,
   normalizePath,
+  registeredWorkspaces,
   renderProjectDirectory,
   renderProjectSessions,
   subagentCounts,
@@ -33,6 +34,36 @@ const records = [
 test("normalizePath 归一分隔符、大小写与尾部反斜杠", () => {
   assert.equal(normalizePath("D:/Work/CZ/"), "d:\\work\\cz");
   assert.equal(normalizePath("D:\\work\\cz"), "d:\\work\\cz");
+});
+
+test("registeredWorkspaces 从 rc.1 的 defaultEnvironmentId 解析主目录", () => {
+  const registry = {
+    list: () => [
+      { id: "ws-1", title: "cz", defaultEnvironmentId: "env-1", sessionIds: ["s-1"] },
+      { id: "ws-2", title: "dh", defaultEnvironmentId: "env-2", sessionIds: [] },
+    ],
+    environments: {
+      mainDirectory: (id) => ({ "env-1": "D:\\work\\cz", "env-2": "D:\\work\\dh" })[id],
+    },
+  };
+  assert.deepEqual(registeredWorkspaces(registry), [
+    { path: "D:\\work\\cz", title: "cz" },
+    { path: "D:\\work\\dh", title: "dh" },
+  ]);
+});
+
+test("registeredWorkspaces 在旧宿主或环境缺失时回退 workspace.path", () => {
+  assert.deepEqual(
+    registeredWorkspaces({ list: () => [{ path: "D:\\legacy", title: "old" }] }),
+    [{ path: "D:\\legacy", title: "old" }],
+  );
+  assert.deepEqual(
+    registeredWorkspaces({
+      list: () => [{ path: "D:\\fallback", title: "fb", defaultEnvironmentId: "missing" }],
+      environments: { mainDirectory: () => { throw new Error("unknown environment"); } },
+    }),
+    [{ path: "D:\\fallback", title: "fb" }],
+  );
 });
 
 test("注册项目按注册表顺序，大小写变体仍算同区", () => {

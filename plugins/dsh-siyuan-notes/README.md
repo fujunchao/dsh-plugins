@@ -495,6 +495,10 @@ curl -s -X POST http://127.0.0.1:6806/api/system/version \
 - **上传是原样字节流转发**：宿主不解析 multipart（boundary 一起转发），
   校验 `Content-Type` 前缀为 `multipart/form-data`，request body 上限 32 MB。
 
+## 兼容性
+
+DSH `0.4.0-rc.1`：`engines.dsh` 为 `^0.4.0-rc.1`。rc.1 的 `dsh-compaction-basic` 自动压缩默认阈值由 0.8 变为 0.9，上下文压力提醒仍以 0.6（及 60%/75% 档）提前提醒，行为不变；仅同步了注释与测试文案。宿主/客户端 API 经核对未变，无功能代码改动。
+
 ## 许可
 
 MIT

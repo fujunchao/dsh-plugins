@@ -100,17 +100,37 @@ async function resolveApiKey(ctx, options) {
   return { apiKey: undefined, source: undefined };
 }
 
+/**
+ * 读取工作区默认环境的主目录。DSH 0.4.0-rc.1 起 `Workspace.path` 已移除，工作区改为拥有一个
+ * 有序的目录环境（第一个是主目录），由 `ctx.workspaceRegistry.environments.mainDirectory(id)` 读取。
+ * 环境缺失或查询失败时返回 undefined，由调用方继续走下一级回退。
+ */
+function mainDirectoryOf(environments, workspace) {
+  const environmentId = workspace?.defaultEnvironmentId;
+  if (environmentId === undefined || environmentId === null) return undefined;
+  try {
+    const directory = environments?.mainDirectory?.(environmentId);
+    return typeof directory === "string" && directory.length > 0 ? directory : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** 当前会话工作区根：sessionIds 命中会话 → 最后一个 workspace → 回退会话 header.cwd。 */
 function resolveWorkspaceRoot(ctx, agent) {
   const sessionId = agent?.session?.id;
   try {
-    const list = ctx.workspaceRegistry?.list?.() ?? [];
+    const registry = ctx.workspaceRegistry;
+    const list = registry?.list?.() ?? [];
+    const environments = registry?.environments;
     if (sessionId !== undefined) {
       const own = list.find((workspace) => Array.isArray(workspace?.sessionIds) && workspace.sessionIds.includes(sessionId));
-      if (own?.path) return own.path;
+      const ownRoot = own ? mainDirectoryOf(environments, own) : undefined;
+      if (ownRoot) return ownRoot;
     }
     const last = list[list.length - 1];
-    if (last?.path) return last.path;
+    const lastRoot = mainDirectoryOf(environments, last);
+    if (lastRoot) return lastRoot;
   } catch {
     /* registry 未就绪 */
   }

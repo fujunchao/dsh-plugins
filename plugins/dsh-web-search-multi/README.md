@@ -115,6 +115,11 @@ bundle 的 `cordis.patch.yml` 只写中性默认（`provider` 与四个 `*ApiKey
 `v0.3.0` 起配置页挂在设置侧边栏（`settings.section` 槽位）；`v0.1.2`–`v0.2.x` 的版本则以折叠卡片形式挂在
 「设置 → 插件 → 插件配置」下。
 
+## 兼容性
+
+DSH `0.4.0-rc.1` 起客户端关联服务键使用冒号分隔：本包 `inject` 已由 `remote.credentials` 迁移为
+`remote:credentials`（属性访问仍是 `ctx.remote.credentials`）。`engines.dsh` 为 `^0.4.0-rc.1`。
+
 ## 开发
 
 零构建（`lib/` 手写 JS）。测试：`npm test`（node --test）。本仓库不含 `node_modules`，测试需要

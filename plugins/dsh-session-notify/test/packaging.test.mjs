@@ -126,6 +126,8 @@ test('the client waits for configForms before registering its settings card', ()
 
 test('the client injects every nested session service it reads', () => {
   assert.match(clientSource, /exports\.inject\s*=\s*\[[^\]]*'uiSession'/u)
-  assert.match(clientSource, /exports\.inject\s*=\s*\[[^\]]*'uiSession\.sessionStatus'/u)
+  // DSH 0.4.0-rc.1 起关联服务键用冒号分隔（uiSession:sessionStatus）；属性访问仍是 uiSession.sessionStatus。
+  assert.match(clientSource, /exports\.inject\s*=\s*\[[^\]]*'uiSession:sessionStatus'/u)
+  assert.doesNotMatch(clientSource, /exports\.inject\s*=\s*\[[^\]]*'uiSession\.sessionStatus'/u)
   assert.match(clientSource, /exports\.inject\s*=\s*\[[^\]]*'uiWorkspace'/u)
 })

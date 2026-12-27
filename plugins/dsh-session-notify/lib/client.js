@@ -532,11 +532,12 @@ window.__ModuleLoader__.load({
     // ---------------------------------------------------------------- 插件体
 
     /** 硬依赖只有 slots；其余服务用 ctx.get 可选获取。 */
-    // These are the services this client reads directly. uiSession.sessionStatus is a nested
-    // Cordis service: reading it without its own inject entry throws at apply() time.
+    // These are the services this client reads directly. uiSession:sessionStatus is a nested
+    // Cordis service (colon-separated associated key since DSH 0.4.0-rc.1): reading it without its
+    // own inject entry throws at apply() time. Property access stays dotted: uiSession.sessionStatus.
     exports.inject = [
       'slots', 'sessions', 'locale', 'configForms',
-      'uiSession', 'uiSession.sessionStatus', 'uiWorkspace', 'remote',
+      'uiSession', 'uiSession:sessionStatus', 'uiWorkspace', 'remote',
     ];
 
     /**

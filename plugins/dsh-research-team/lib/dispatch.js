@@ -1,5 +1,5 @@
 import { personaFor } from './personas.js';
-const JSON_NOTE = '\n\n【输出格式强制】你的最终输出必须是单个 JSON 对象（不要 markdown 代码围栏、不要额外说明文字），严格符合给定 schema。';
+const JSON_NOTE = '\n\n【输出格式强制】你的最终输出必须是单个 JSON 对象（不要 markdown 代码围栏、不要额外说明文字），字段名与类型严格符合任务中列出的要求。';
 /** Drop a leading YAML front matter block: the persona files were written as
  * Agent Preset documents, and once the persona travels inside a prompt the
  * `name`/`color`/`maxTurns` header is noise. */
@@ -7,47 +7,179 @@ function stripFrontMatter(text) {
     const match = text.match(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n?/);
     return match ? text.slice(match[0].length) : text;
 }
-/** Extract the first balanced JSON object from model text (tolerates fences). */
-export function extractJson(text) {
-    const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-    const candidates = [fenced?.[1], text].filter((t) => typeof t === 'string');
-    for (const c of candidates) {
-        const start = c.indexOf('{');
-        if (start < 0)
+/** Find the matching `}` for the `{` at `start` (string/escape aware). -1 if unbalanced. */
+function balancedObjectEnd(text, start) {
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let i = start; i < text.length; i++) {
+        const ch = text[i];
+        if (esc) {
+            esc = false;
             continue;
-        let depth = 0;
-        let inStr = false;
-        let esc = false;
-        for (let i = start; i < c.length; i++) {
-            const ch = c[i];
-            if (esc) {
-                esc = false;
+        }
+        if (ch === '\\') {
+            esc = true;
+            continue;
+        }
+        if (ch === '"') {
+            inStr = !inStr;
+            continue;
+        }
+        if (inStr)
+            continue;
+        if (ch === '{')
+            depth++;
+        else if (ch === '}') {
+            depth--;
+            if (depth === 0)
+                return i;
+        }
+    }
+    return -1;
+}
+/** Try one JSON candidate: strict first, then a trailing-comma-tolerant retry. */
+function tryParseJson(candidate) {
+    const trimmed = candidate.trim();
+    if (trimmed === '')
+        return undefined;
+    try {
+        return { value: JSON.parse(trimmed) };
+    }
+    catch {
+        /* fall through to the trailing-comma retry */
+    }
+    const relaxed = trimmed.replace(/,\s*([}\]])/g, '$1');
+    if (relaxed !== trimmed) {
+        try {
+            return { value: JSON.parse(relaxed) };
+        }
+        catch {
+            /* not JSON after all */
+        }
+    }
+    return undefined;
+}
+/**
+ * Extract the first parseable JSON object from model text.
+ *
+ * Member output is not always clean JSON: it may be wrapped in a markdown
+ * fence, preceded/followed by prose, or contain stray braces before the real
+ * object. We try the whole text, every fenced block, then every balanced
+ * `{...}` candidate (string/escape aware) and return the first object that
+ * parses. A trailing comma before `}`/`]` is tolerated as a last resort.
+ */
+export function extractJson(text) {
+    if (typeof text !== 'string')
+        throw new Error('no parseable JSON object in member output');
+    const source = text.replace(/^\uFEFF/, '');
+    const whole = tryParseJson(source);
+    if (whole !== undefined)
+        return whole.value;
+    const fences = [...source.matchAll(/```[a-zA-Z0-9_-]*\s*([\s\S]*?)```/g)]
+        .map((match) => match[1])
+        .filter((block) => typeof block === 'string');
+    for (const block of fences) {
+        const parsed = tryParseJson(block);
+        if (parsed !== undefined)
+            return parsed.value;
+    }
+    // Scan every balanced object candidate; a stray `{` in prose must not hide
+    // the real payload later in the same text.
+    for (const candidate of [...fences, source]) {
+        for (let start = candidate.indexOf('{'); start >= 0; start = candidate.indexOf('{', start + 1)) {
+            const end = balancedObjectEnd(candidate, start);
+            if (end < 0)
                 continue;
-            }
-            if (ch === '\\') {
-                esc = true;
-                continue;
-            }
-            if (ch === '"')
-                inStr = !inStr;
-            if (inStr)
-                continue;
-            if (ch === '{')
-                depth++;
-            if (ch === '}') {
-                depth--;
-                if (depth === 0) {
-                    try {
-                        return JSON.parse(c.slice(start, i + 1));
-                    }
-                    catch {
-                        break;
-                    }
-                }
-            }
+            const parsed = tryParseJson(candidate.slice(start, end + 1));
+            if (parsed !== undefined)
+                return parsed.value;
         }
     }
     throw new Error('no parseable JSON object in member output');
+}
+function isRecord(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+/** Normalise a model-supplied list of strings (also tolerates a single string). */
+function textList(value) {
+    if (typeof value === 'string')
+        return value.trim() === '' ? [] : [value.trim()];
+    if (!Array.isArray(value))
+        return [];
+    return value
+        .map((item) => {
+        if (typeof item === 'string')
+            return item.trim();
+        if (item === null || item === undefined)
+            return '';
+        if (typeof item === 'object')
+            return JSON.stringify(item);
+        return String(item);
+    })
+        .filter((item) => item !== '');
+}
+/** Parse + lightly validate the planner's OUTLINE JSON (rc.1: no provider-side schema). */
+export function parseOutline(text) {
+    const raw = extractJson(text);
+    if (!isRecord(raw))
+        throw new Error('outline output is not a JSON object');
+    const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+    if (title === '')
+        throw new Error('outline output has no title');
+    const sections = (Array.isArray(raw.sections) ? raw.sections : [])
+        .map((item) => {
+        if (typeof item === 'string')
+            return item.trim();
+        if (isRecord(item)) {
+            const heading = item.title ?? item.name ?? item.heading ?? item.section;
+            if (typeof heading === 'string')
+                return heading.trim();
+        }
+        return '';
+    })
+        .filter((item) => item !== '');
+    if (sections.length === 0)
+        throw new Error('outline output has no sections');
+    const outline = { title, sections };
+    if (typeof raw.date === 'string' && raw.date.trim() !== '')
+        outline.date = raw.date.trim();
+    if (typeof raw.rationale === 'string' && raw.rationale.trim() !== '')
+        outline.rationale = raw.rationale.trim();
+    if (typeof raw.parallel === 'boolean')
+        outline.parallel = raw.parallel;
+    return outline;
+}
+/** Parse + lightly validate a REVIEW JSON. Missing arrays become []; a malformed verdict stays ''. */
+export function parseReview(text) {
+    const raw = extractJson(text);
+    if (!isRecord(raw))
+        throw new Error('review output is not a JSON object');
+    const hasReviewFields = ['verdict', 'must_fix', 'suggestions', 'carry_over'].some((key) => key in raw);
+    if (!hasReviewFields)
+        throw new Error('review output has no review fields');
+    const rawVerdict = typeof raw.verdict === 'string' ? raw.verdict.trim() : '';
+    const upper = rawVerdict.toUpperCase();
+    const verdict = upper === 'PASS' ? 'PASS' : upper === 'REVISE' ? 'REVISE' : rawVerdict;
+    return {
+        verdict,
+        must_fix: textList(raw.must_fix),
+        suggestions: textList(raw.suggestions),
+        carry_over: textList(raw.carry_over),
+    };
+}
+/** Parse + lightly validate a FRAME JSON; missing required prose throws so callers degrade. */
+export function parseFrame(text) {
+    const raw = extractJson(text);
+    if (!isRecord(raw))
+        throw new Error('frame output is not a JSON object');
+    const table_of_contents = typeof raw.table_of_contents === 'string' ? raw.table_of_contents.trim() : '';
+    const introduction = typeof raw.introduction === 'string' ? raw.introduction.trim() : '';
+    const conclusion = typeof raw.conclusion === 'string' ? raw.conclusion.trim() : '';
+    if (table_of_contents === '' || introduction === '' || conclusion === '') {
+        throw new Error('frame output is missing required sections');
+    }
+    return { table_of_contents, introduction, conclusion, sources: textList(raw.sources) };
 }
 /** Default per-member wall-clock budgets — 60 min everywhere (2026-09-26:
  * the report-publisher was disposed at 30:00.1 mid-output and the report fell
@@ -76,7 +208,6 @@ async function dispatchOnce(ctx, opts, budgetMs) {
         signal: opts.signal,
         // caller 投递：拿 result 而不发父级完成通知，与旧 start() 的一次性语义一致。
         delivery: 'caller',
-        ...(opts.outputSchema ? { outputSchema: opts.outputSchema } : {}),
     });
     let timer;
     const timedOut = new Promise((resolve) => {
@@ -106,7 +237,6 @@ async function dispatchOnce(ctx, opts, budgetMs) {
         return {
             ok: result.stopReason === 'completed',
             text,
-            structured: result.structured,
             stopReason: result.stopReason,
             ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}),
         };

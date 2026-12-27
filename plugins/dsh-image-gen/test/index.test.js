@@ -36,7 +36,36 @@ function makeConfig(overrides = {}) {
   };
 }
 
-function makeCtx({ credentials, workspaceRoot, workspaces } = {}) {
+/**
+ * rc.1 工作区注册表替身：Workspace 只带 defaultEnvironmentId/sessionIds（`path` 已移除），
+ * 主目录经 `environments.mainDirectory(environmentId)` 读取。
+ * `workspaces` 条目用 `{ mainDirectory, sessionIds }` 描述，未给 defaultEnvironmentId 时自动分配 `env-<n>`。
+ */
+function makeRegistry({ workspaces, workspaceRoot }) {
+  const mainDirectories = new Map();
+  let list;
+  if (workspaces !== undefined) {
+    list = workspaces.map((workspace, index) => {
+      const defaultEnvironmentId = workspace.defaultEnvironmentId ?? `env-${index + 1}`;
+      if (workspace.mainDirectory !== undefined) mainDirectories.set(defaultEnvironmentId, workspace.mainDirectory);
+      return { defaultEnvironmentId, sessionIds: workspace.sessionIds ?? [] };
+    });
+  } else {
+    mainDirectories.set("env-root", workspaceRoot);
+    list = [{ defaultEnvironmentId: "env-root", sessionIds: [] }];
+  }
+  return {
+    list: () => list,
+    environments: {
+      mainDirectory: (environmentId) => {
+        if (!mainDirectories.has(environmentId)) throw new Error(`unknown environment: ${environmentId}`);
+        return mainDirectories.get(environmentId);
+      },
+    },
+  };
+}
+
+function makeCtx({ credentials, workspaceRoot, workspaces, registry } = {}) {
   const registered = [];
   const ctx = {
     tools: { register: (tool) => registered.push(tool) },
@@ -49,8 +78,8 @@ function makeCtx({ credentials, workspaceRoot, workspaces } = {}) {
     get: (serviceName) => (serviceName === "credentials" ? credentials : undefined),
     logger: { info() {} },
   };
-  if (workspaces !== undefined) ctx.workspaceRegistry = { list: () => workspaces };
-  else if (workspaceRoot !== undefined) ctx.workspaceRegistry = { list: () => [{ path: workspaceRoot }] };
+  if (registry !== undefined) ctx.workspaceRegistry = registry;
+  else if (workspaces !== undefined || workspaceRoot !== undefined) ctx.workspaceRegistry = makeRegistry({ workspaces, workspaceRoot });
   ctx.registered = registered;
   return ctx;
 }
@@ -148,9 +177,9 @@ test("workspace root prefers the workspace whose sessionIds contains the calling
   const ctx = makeCtx({
     credentials: { resolve: async () => ({ value: "sk-gw" }) },
     workspaces: [
-      { path: other, sessionIds: ["another-session"] },
-      { path: own, sessionIds: ["session-1"] },
-      { path: last, sessionIds: ["yet-another-session"] },
+      { mainDirectory: other, sessionIds: ["another-session"] },
+      { mainDirectory: own, sessionIds: ["session-1"] },
+      { mainDirectory: last, sessionIds: ["yet-another-session"] },
     ],
   });
   apply(ctx, makeConfig());
@@ -165,6 +194,102 @@ test("workspace root prefers the workspace whose sessionIds contains the calling
     );
     assert.equal(result.ok, true, result.error);
     assert.equal(path.dirname(result.paths[0]), path.join(own, "images"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("workspace root reads the main directory of the matched workspace's default environment", async () => {
+  const own = mkdtempSync(path.join(tmpdir(), "dsh-image-gen-own-"));
+  const last = mkdtempSync(path.join(tmpdir(), "dsh-image-gen-last-"));
+  const requested = [];
+  const ctx = makeCtx({
+    credentials: { resolve: async () => ({ value: "sk-gw" }) },
+    registry: {
+      list: () => [
+        { defaultEnvironmentId: "env-own", sessionIds: ["session-1"] },
+        { defaultEnvironmentId: "env-last", sessionIds: ["another-session"] },
+      ],
+      environments: {
+        mainDirectory: (environmentId) => {
+          requested.push(environmentId);
+          if (environmentId === "env-own") return own;
+          if (environmentId === "env-last") return last;
+          throw new Error(`unknown environment: ${environmentId}`);
+        },
+      },
+    },
+  });
+  apply(ctx, makeConfig());
+  const tool = ctx.registered.find((entry) => entry.name === "generate_image");
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => jsonResponse({ data: [{ b64_json: PNG_1X1.toString("base64") }] });
+  try {
+    const result = await tool.execute(
+      { prompt: "a cat" },
+      { signal: new AbortController().signal, agent: { session: { id: "session-1", header: { cwd: last } } } },
+    );
+    assert.equal(result.ok, true, result.error);
+    assert.equal(path.dirname(result.paths[0]), path.join(own, "images"));
+    assert.deepEqual(requested, ["env-own"], "只查询命中工作区自己的默认环境");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("workspace root falls back to the last workspace's main directory when no workspace owns the session", async () => {
+  const other = mkdtempSync(path.join(tmpdir(), "dsh-image-gen-other-"));
+  const last = mkdtempSync(path.join(tmpdir(), "dsh-image-gen-last-"));
+  const ctx = makeCtx({
+    credentials: { resolve: async () => ({ value: "sk-gw" }) },
+    workspaces: [
+      { mainDirectory: other, sessionIds: ["another-session"] },
+      { mainDirectory: last, sessionIds: ["yet-another-session"] },
+    ],
+  });
+  apply(ctx, makeConfig());
+  const tool = ctx.registered.find((entry) => entry.name === "generate_image");
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => jsonResponse({ data: [{ b64_json: PNG_1X1.toString("base64") }] });
+  try {
+    const result = await tool.execute(
+      { prompt: "a cat" },
+      { signal: new AbortController().signal, agent: { session: { id: "session-1", header: { cwd: other } } } },
+    );
+    assert.equal(result.ok, true, result.error);
+    assert.equal(path.dirname(result.paths[0]), path.join(last, "images"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("workspace root falls back to the session header cwd when workspace environments cannot be resolved", async () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "dsh-image-gen-cwd-"));
+  const ctx = makeCtx({
+    credentials: { resolve: async () => ({ value: "sk-gw" }) },
+    registry: {
+      list: () => [{ defaultEnvironmentId: "env-missing", sessionIds: ["session-1"] }],
+      environments: {
+        mainDirectory: () => {
+          throw new Error("environment unknown");
+        },
+      },
+    },
+  });
+  apply(ctx, makeConfig());
+  const tool = ctx.registered.find((entry) => entry.name === "generate_image");
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => jsonResponse({ data: [{ b64_json: PNG_1X1.toString("base64") }] });
+  try {
+    const result = await tool.execute(
+      { prompt: "a cat" },
+      { signal: new AbortController().signal, agent: { session: { id: "session-1", header: { cwd } } } },
+    );
+    assert.equal(result.ok, true, result.error);
+    assert.equal(path.dirname(result.paths[0]), path.join(cwd, "images"));
   } finally {
     globalThis.fetch = originalFetch;
   }

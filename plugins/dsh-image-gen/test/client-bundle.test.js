@@ -27,21 +27,24 @@ async function loadPlugin() {
 
 test("package.json 声明内置插件配置入口依赖与版本", async () => {
   const pkg = JSON.parse(await readFile(new URL("package.json", root), "utf8"));
-  assert.equal(pkg.version, "0.1.7");
+  assert.equal(pkg.version, "0.1.8");
   assert.equal(pkg.exports["./client"].default, "./lib/client.js");
   assert.equal(pkg.dsh.client.platform, "web");
   assert.ok(pkg.dsh.client.inject.includes("@deepseek-ai/dsh-client-ui-settings"));
   assert.ok(pkg.dsh.client.inject.includes("@deepseek-ai/dsh-client-ui-plugin-manager"));
   const changelog = await readFile(new URL("CHANGELOG.md", root), "utf8");
+  assert.ok(changelog.includes("## 0.1.8 (2026-12-27)"));
   assert.ok(changelog.includes("## 0.1.7 (2026-12-24)"));
 });
 
 test("客户端 bundle 同时注册 settings.section 与 plugins.item", async () => {
   const plugin = await loadPlugin();
+  // DSH 0.4.0-rc.1 起关联服务键用冒号分隔；属性访问仍是 ctx.remote.credentials（见下方 fake ctx）。
   assert.deepEqual(
     [...plugin.inject],
-    ["slots", "locale", "remote", "remote.credentials", "configForms"],
+    ["slots", "locale", "remote", "remote:credentials", "configForms"],
   );
+  assert.ok(!plugin.inject.some((key) => key.includes(".")), "inject 里不应再有以点号分隔的关联服务键");
 
   const dictionaries = {};
   const scope = {

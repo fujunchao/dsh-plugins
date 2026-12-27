@@ -1,3 +1,12 @@
+## 0.3.8 - 2026-12-27
+
+- 适配 DSH 0.4.0-rc.1：`engines.dsh` 改为 `^0.4.0-rc.1`；本地 DSH 依赖
+  （`dsh-web` / `dsh-llm` / `dsh-settings` / `dsh-credentials` / `dsh-launch-environment`）
+  升级到 `0.4.0-rc.1`，`@deepseek-ai/schemastery` 对齐 rc.1 的 `~3.21.0`，重新生成 lockfile。
+- 客户端插件 `inject` 的关联服务键 `remote.credentials` 改为 `remote:credentials`（rc.1 冒号分隔）；
+  属性访问 `ctx.remote.credentials` 与凭据 wire API（`describe`/`set`）不变。
+- `test/client-bundle.test.js` 同步 inject 断言，并断言 inject 中不再出现点号分隔的关联服务键。
+
 ## 0.3.7 - 2026-12-24
 
 - 适配 DSH 0.3.0-rc.5：`engines.dsh` 改为 `^0.3.0-rc.5`；本地 DSH 依赖

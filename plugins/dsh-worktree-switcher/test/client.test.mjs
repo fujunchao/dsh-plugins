@@ -215,7 +215,7 @@ test('样式只用主题令牌：没有硬编码彩色值，所有 --dsw-* 变�
   assert.equal(/@deepseek-ai\/dsh-client-ui-primitives/.test(source), false)
 })
 
-test('apply：注册字典、样式与遮蔽内置单元的同名条目（priority -1）', () => {
+test('apply：注册字典、样式与遮蔽内置单元的同名条目（rc.1 内置 id worktree-ui.option，priority -1）', () => {
   const calls = { locale: [], effects: [], inject: [], register: [] }
   const disposers = []
   const ctx = {
@@ -251,7 +251,9 @@ test('apply：注册字典、样式与遮蔽内置单元的同名条目（priori
   assert.equal(calls.register.length, 1)
   const { options, component } = calls.register[0]
   assert.equal(options.name, 'conversation.hero.options')
-  assert.equal(options.id, 'forge-panel.worktree')
+  // 0.4.0-rc.1 起内置工作树选项的 hero.options 条目 id 是 worktree-ui.option；
+  // 同 id + 更低 priority 才会遮蔽它（旧版 id 为 forge-panel.worktree）。
+  assert.equal(options.id, 'worktree-ui.option')
   assert.equal(options.priority, -1)
   assert.equal(options.locale, 'worktree-switcher')
   assert.equal(typeof component, 'function')

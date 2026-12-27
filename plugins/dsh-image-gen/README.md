@@ -52,7 +52,7 @@ bundle 的默认配置只写了两项，都取中性值：
 | `size` | `auto` | 默认尺寸，`auto` 或 `宽x高`（比例 1:3~3:1） |
 | `quality` | `medium` | `low` / `medium` / `high` / `auto` |
 | `outputFormat` | `png` | `png` / `jpeg` / `webp` |
-| `outputDir` | `images` | 输出目录（绝对路径或相对工作区根） |
+| `outputDir` | `images` | 输出目录（绝对路径或相对工作区根；工作区根按 rc.1 的 `environments.mainDirectory(defaultEnvironmentId)` 解析，兜底会话 `header.cwd`） |
 | `n` | `1` | 默认张数（1-4） |
 | `timeoutSeconds` | `300`（bundle 行里写 `600`） | 单次请求超时（30-900 秒；high 质量大图建议 300-600） |
 

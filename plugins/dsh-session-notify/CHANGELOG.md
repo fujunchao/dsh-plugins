@@ -2,6 +2,18 @@
 
 本文件记录 dsh-session-notify 的版本变更。
 
+## 0.1.4 · 2026-12-27
+
+适配 DSH 0.4.0-rc.1。
+
+### 变更
+
+- `engines.dsh` 改为 `^0.4.0-rc.1`；`@deepseek-ai/schemastery` 对齐 rc.1 的 `~3.21.0`。
+- 客户端 `exports.inject` 的关联服务键 `uiSession.sessionStatus` 改为 `uiSession:sessionStatus`
+  （rc.1 冒号分隔）；其余 `slots` / `sessions` / `locale` / `configForms` / `uiSession` / `uiWorkspace` /
+  `remote` 保留。属性访问仍是 `uiSession.sessionStatus`，源码其余部分无需改动。
+- `test/packaging.test.mjs` 同步嵌套服务注入键断言，并断言旧的 `uiSession.sessionStatus` 写法不再出现在 `inject` 中。
+
 ## 0.1.0 · 2026-12-09
 
 首个版本。

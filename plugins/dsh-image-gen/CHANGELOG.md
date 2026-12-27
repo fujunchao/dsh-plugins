@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.8 (2026-12-27)
+
+适配 DSH 0.4.0-rc.1。
+
+- `engines.dsh` 由 `^0.3.0-rc.5` 改为 `^0.4.0-rc.1`；本地 DSH 依赖（`dsh-tools` / `dsh-credentials` /
+  `dsh-launch-environment`）升级到 `0.4.0-rc.1`，`@deepseek-ai/schemastery` 对齐 rc.1 的 `~3.21.0`，重新生成 lockfile。
+- 工作区根解析改用 rc.1 语义：`Workspace.path` 已移除，改取 `sessionIds` 命中工作区的
+  `ctx.workspaceRegistry.environments.mainDirectory(ws.defaultEnvironmentId)`；没有命中时取最后一个工作区的
+  `mainDirectory`；仍无（或环境查询失败）时回退 `agent.session.header.cwd` / `process.cwd()`。
+- 客户端插件 `inject` 的关联服务键 `remote.credentials` 改为 `remote:credentials`（rc.1 冒号分隔）；
+  属性访问 `ctx.remote.credentials` 不变。
+- 测试：注册表 fixture 改为 rc.1 的 `defaultEnvironmentId` + `environments.mainDirectory` 形状并新增 3 条回归测试；
+  `test/client-bundle.test.js` 同步 inject 断言与版本号。
+
 ## 0.1.7 (2026-12-24)
 
 适配 DSH 0.3.0-rc.5。

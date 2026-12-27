@@ -40,7 +40,7 @@ test("shouldDistill 尊重冷却期", () => {
 test("兜底阈值必须高于压力提醒的阈值", () => {
   // 提醒先让模型自己写；兜底只在它没写的时候补刀。
   assert.ok(DISTILL_LIMITS.minRatio > 0.6);
-  assert.ok(DISTILL_LIMITS.minRatio < 0.8, "但要比自动压缩的 0.8 早");
+  assert.ok(DISTILL_LIMITS.minRatio < 0.9, "但要比自动压缩的 0.9 早（0.3.0-rc.5 的 0.8 也仍安全）");
 });
 
 // ------------------------------------------------------------ 会话渲染

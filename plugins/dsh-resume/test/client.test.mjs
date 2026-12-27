@@ -117,6 +117,10 @@ test('the bundle loads under the module loader and exposes apply/inject', () => 
   // 样式必须注入到 head
   assert.equal(elements.length, 1)
   assert.match(elements[0].dataset.pluginCss, /dsh-resume/)
+  // 0.4.0-rc.1 起 Chat 正文消息列会重置 --dsh-chat-content-width，conversation.chat.node
+  // 内的 .rs-row 不能再读它，改用 100% 跟随消息列宽度。
+  assert.match(elements[0].textContent, /\.rs-row\{[^}]*max-width:100%/)
+  assert.equal(elements[0].textContent.includes('--dsh-chat-content-width'), false)
 })
 
 test('apply registers the seat and the toolbar fallback', () => {
@@ -235,8 +239,8 @@ test('the chat row node keeps the 0.3.0-rc.2 ChatConversationViewNode shape', ()
   assert.equal(node.data.turn, 3)
 })
 
-test('manifest declares the 0.3.0-rc.5 compatibility line', () => {
+test('manifest declares the 0.4.0-rc.1 compatibility line', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(pkg.version, '0.1.4')
-  assert.equal(pkg.engines.dsh, '^0.3.0-rc.5')
+  assert.equal(pkg.version, '0.1.5')
+  assert.equal(pkg.engines.dsh, '^0.4.0-rc.1')
 })

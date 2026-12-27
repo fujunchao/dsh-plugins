@@ -593,7 +593,8 @@ window.__ModuleLoader__.load({
       );
     }
 
-    const inject = ["slots", "locale", "remote", "remote.credentials", "configForms"];
+    // DSH 0.4.0-rc.1 起关联服务键用冒号分隔（`remote:<namespace>`）；属性访问仍是 `ctx.remote.credentials`。
+    const inject = ["slots", "locale", "remote", "remote:credentials", "configForms"];
 
     function ImageGenSettingsItem(props) {
       if (props.view === "summary") return props.t("summary");

@@ -30,7 +30,6 @@ export type AppContext = Context & {
             parent: unknown;
             signal: AbortSignal;
             delivery: 'parent' | 'caller';
-            outputSchema?: Record<string, unknown>;
         }): Promise<{
             result: Promise<SubagentResult>;
             dispose(): Promise<void>;
@@ -44,19 +43,53 @@ export interface DispatchOpts {
     label: string;
     task: string;
     forceJson?: boolean;
-    outputSchema?: Record<string, unknown>;
     /** Per-member wall-clock budget in ms (default 10 min, 0 = no timeout). */
     timeoutMs?: number;
 }
 export interface DispatchResult {
     ok: boolean;
     text: string;
-    structured?: unknown;
     stopReason: string;
     diagnostic?: string;
 }
-/** Extract the first balanced JSON object from model text (tolerates fences). */
+/**
+ * Extract the first parseable JSON object from model text.
+ *
+ * Member output is not always clean JSON: it may be wrapped in a markdown
+ * fence, preceded/followed by prose, or contain stray braces before the real
+ * object. We try the whole text, every fenced block, then every balanced
+ * `{...}` candidate (string/escape aware) and return the first object that
+ * parses. A trailing comma before `}`/`]` is tolerated as a last resort.
+ */
 export declare function extractJson(text: string): unknown;
+/** Lightweight shape check: throws when the object is not an outline. */
+export interface OutlineJson {
+    title: string;
+    date?: string;
+    sections: string[];
+    rationale?: string;
+    parallel?: boolean;
+}
+/** Parse + lightly validate the planner's OUTLINE JSON (rc.1: no provider-side schema). */
+export declare function parseOutline(text: string): OutlineJson;
+/** Lightweight review verdict object returned by the draft-reviewer members. */
+export interface ReviewJson {
+    verdict: string;
+    must_fix: string[];
+    suggestions: string[];
+    carry_over: string[];
+}
+/** Parse + lightly validate a REVIEW JSON. Missing arrays become []; a malformed verdict stays ''. */
+export declare function parseReview(text: string): ReviewJson;
+/** Lightweight report-frame object returned by the report-writer member. */
+export interface FrameJson {
+    table_of_contents: string;
+    introduction: string;
+    conclusion: string;
+    sources: string[];
+}
+/** Parse + lightly validate a FRAME JSON; missing required prose throws so callers degrade. */
+export declare function parseFrame(text: string): FrameJson;
 /**
  * Spawn one member as a one-shot child of `parent`, with the 兜底表's
  * dispatch-failure rule: an errored spawn settles after ONE retry (timeout

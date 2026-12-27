@@ -37,8 +37,8 @@ and the model still receives the exact passage together with its origin (turn + 
 
 ## Requirements
 
-- DeepSeekRuntime desktop **0.3.0-rc.5 or newer within the 0.3.x line** (`engines.dsh` is `^0.3.0-rc.5`); developed and
-  verified against `0.3.0-rc.5` on Windows 11 x64.
+- DeepSeekRuntime desktop **0.4.x** (`engines.dsh` is `^0.4.0-rc.1`); verified against `0.4.0-rc.1` on Windows 11 x64
+  (`inputTriggers` is now provided by `@deepseek-ai/dsh-client-input-trigger`).
 - No build step, no npm dependencies, no network calls (unless you opt into `probeUrl`).
 
 ## Install

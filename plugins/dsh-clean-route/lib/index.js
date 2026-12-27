@@ -142,12 +142,18 @@ export function apply(ctx, config = {}) {
     }
   });
 
-  ctx.on("agent/request-error", async (payload, next) => {
+  // 0.4.0-rc.1 起 `agent/request-error` 已由 `agent/request-finish` 取代：后者在每一次
+  // 模型请求尝试结束时都会派发（成功也派发），失败信息在 `reason.failure`，调用配置在
+  // `config`。这里只做诊断、不改重试决策：只在 `reason.kind === "error"` 且 code 命中
+  // 可疑集合时写日志，其余情况原样返回 `next()` 的结果。
+  ctx.on("agent/request-finish", async (payload, next) => {
     const action = await next();
     try {
-      const code = payload?.failure?.code;
+      const reason = payload?.reason;
+      if (reason?.kind !== "error") return action;
+      const code = reason?.failure?.code;
       if (!SUSPECT_CODES.has(code)) return action;
-      const provider = payload?.provider;
+      const provider = payload?.config?.provider;
       const record = [...recent].reverse().find((entry) => entry.provider === provider);
       if (record === undefined) return action;
       ctx.logger?.warn?.(

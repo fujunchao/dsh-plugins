@@ -226,11 +226,27 @@ export function createFixtureStore(sessions, options = {}) {
  * @returns {any} 假上下文。
  */
 export function createFixtureContext(sessionQuery, options = {}) {
+  // 按 DSH 0.4.0-rc.1 的 Workspace 形状造注册表：list() 只有 defaultEnvironmentId / title，
+  // 主目录经 environments.mainDirectory() 读取（与真实宿主一致）。
+  const entries = options.registry ?? [];
   const workspaceRegistry =
     options.registry === undefined
       ? undefined
       : {
-          list: () => options.registry.map((entry) => ({ ...entry, sessionIds: [] })),
+          list: () => entries.map((entry, index) => ({
+            id: `ws-${index}`,
+            title: entry.title,
+            defaultEnvironmentId: `env-${index}`,
+            sessionIds: entry.sessionIds ?? [],
+          })),
+          environments: {
+            mainDirectory: (id) => {
+              const index = Number(String(id).replace(/^env-/, ""));
+              const entry = Number.isInteger(index) ? entries[index] : undefined;
+              if (entry === undefined) throw new Error(`unknown environment ${String(id)}`);
+              return entry.path;
+            },
+          },
         };
   return {
     sessionQuery,

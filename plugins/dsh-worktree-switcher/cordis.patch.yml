@@ -4,7 +4,7 @@
 #   - Host 半（lib/index.js）：在 /dsh-worktree-switcher 下注册一个已鉴权的 JSON
 #     路由，负责列工作树/分支、创建工作树、切换会话工作目录；
 #   - 浏览器半（lib/client.js）：由 package.json 的 dsh.client 声明加载，在
-#     「新会话」那一行以同名 id（forge-panel.worktree）遮住内置的
+#     「新会话」那一行以同名 id（0.4.0-rc.1 起为 worktree-ui.option）遮住内置的
 #     「main · 新建工作树」单元，换成可点击的「当前分支 ▾」切换器。
 # 该行没有可配置项。
 - insert:

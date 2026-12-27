@@ -117,6 +117,11 @@ backends with the pills, edit the API key, endpoint, and model of the selected b
 
 Starting with `v0.1.2`, the package ships both the Host settings namespace and a `dsh.client` browser card. Older versions only registered the Host half, so search worked but no configuration card appeared in the UI.
 
+## Compatibility
+
+DSH `0.4.0-rc.1` uses colon-separated associated service keys: this package's `inject` now lists `remote:credentials`
+instead of `remote.credentials` (property access remains `ctx.remote.credentials`). `engines.dsh` is `^0.4.0-rc.1`.
+
 ## License
 
 MIT

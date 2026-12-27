@@ -130,7 +130,7 @@ dsh --profile web plugin add 'link:~/.dsh/plugins/dsh-research-team'
 dsh --profile web            # 重启后生效
 ```
 
-要求：DSH `^0.3.0-rc.5`（见 `package.json` 的 `engines.dsh`）。插件依赖宿主提供的 `tools` / `subagents` 服务，并需要可用的模型额度——每位专家都是一次真实的子代理调用。
+要求：DSH `^0.4.0-rc.1`（见 `package.json` 的 `engines.dsh`）。插件依赖宿主提供的 `tools` / `subagents` 服务，并需要可用的模型额度——每位专家都是一次真实的子代理调用。
 
 ## 构建
 
@@ -142,9 +142,10 @@ npm run build     # tsc 类型检查 + 声明，tsdown 打包浏览器端，复�
 
 ## 设计说明
 
-- 每个成员是一次性子代理：`ctx.subagents.start('spawn', { persona, outputSchema, ... })`，persona = WorkBuddy 角色文件全文 + DSH 平台桥接段（禁用不存在的团队工具、明确「最终输出即回传」）。
+- 每个成员是一次性子代理：`ctx.subagents.startActivation({ provider: 'spawn', delivery: 'caller', ... })`，persona = WorkBuddy 角色文件全文 + DSH 平台桥接段（禁用不存在的团队工具、明确「最终输出即回传」）。DSH 0.4.0-rc.1 的 `dsh-subagent` 已移除 `outputSchema` 与 `result.structured`，插件不再向子代理传 schema，也不读结构化结果字段。
 - 阶段间以「研究参数卡」（`card.ts`）为唯一中转：课题参数 → 初调摘要 → 来源池 → 大纲 → 各章状态（含 ≤100 字小结）→ 框架 → 最终报告。
-- 需要结构化输出的阶段（大纲/审稿/框架）用 `outputSchema` 强制 JSON；解析失败走降级路径。
+- 需要结构化输出的阶段（大纲/审稿/框架）在任务正文里要求成员只回传单个 JSON 对象；统一用 `extractJson(text)` 从最终文本提取（容忍 markdown 围栏、前后说明文字、杂散花括号与尾逗号），再由 `parseOutline` / `parseReview` / `parseFrame` 做轻量校验；解析/校验失败时按原有降级路径处理（大纲→3 章占位、审稿→视为通过并记警告、框架→占位框架）。
+- 工作区根解析：DSH 0.4.0-rc.1 的 `Workspace` 不再有 `.path`，改用 `ctx.workspaceRegistry.environments.mainDirectory(ws.defaultEnvironmentId)`（先按 `agent.session.id` 命中 `sessionIds`，否则取最后一个 workspace），兜底 `agent.session.header.cwd`，最后 `process.cwd()`。
 - 大纲确认以进程内 plan 注册表（`plans.ts`）支撑 planId 往返；运行状态（`status.ts`）经 `GET /dsh-research-team/api/status` 供浏览器面板轮询。
 
 ## License

@@ -2,7 +2,7 @@
  * dsh-worktree-switcher — 浏览器半。
  *
  * 在「新会话」工作区那一行（conversation.hero.options）里，以 priority -1 的
- * 同名 id（forge-panel.worktree）遮住内置的「main · 新建工作树」单元，换成
+ * 同名 id（0.4.0-rc.1 起内置条目为 worktree-ui.option）遮住内置的「main · 新建工作树」单元，换成
  * 一个可点击的「当前分支 ▾」切换器：
  *   1. 点开菜单即可看到当前仓库的全部工作树、未检出的本地分支与远程分支；
  *   2. 选已有工作树 → 会话切到那个工作树；选未检出的分支 → 在
@@ -1046,11 +1046,13 @@ window.__ModuleLoader__.load({
         return () => { tag.remove(); };
       }, "worktree-switcher: styles");
 
-      // 以同名 id + 更低 priority 遮住内置的 forge-panel.worktree 单元（列表槽位按
-      // 「同一 id 最低 priority 获胜」渲染）；本插件卸载或组件崩溃时自动回落到内置版。
+      // 以同名 id + 更低 priority 遮住内置的工作树选项（0.4.0-rc.1 起 id 为
+      // worktree-ui.option；旧版为 forge-panel.worktree）。列表槽位按「同一 id 最低
+      // priority 获胜」渲染（rc.1 dsh-client-ui-slots 仍如此）；本插件卸载或组件崩溃时
+      // 自动回落到内置版。
       ctx.effect(() => ctx.slots.inject("conversation.hero.options", () => ctx.slots.register({
         name: "conversation.hero.options",
-        id: "forge-panel.worktree",
+        id: "worktree-ui.option",
         priority: -1,
         order: 0,
         locale: NS,

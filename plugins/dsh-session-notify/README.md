@@ -65,6 +65,8 @@ DSH 插件页 → **发现** → **添加索引源** → 粘贴索引地址 `htt
 
 ## 工作原理
 
+> 客户端 `exports.inject` 里这个关联服务键写作 `uiSession:sessionStatus`（DSH `0.4.0-rc.1` 起用冒号分隔）；属性访问仍是 `ctx.uiSession.sessionStatus`，监听代码不变。
+
 ```
 ┌─ 浏览器半（lib/client.js，渲染进程） ─────────────────┐
 │ 观察 ctx.uiSession.sessionStatus 的 running 翻转      │

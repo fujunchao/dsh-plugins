@@ -28,6 +28,37 @@ export function normalizePath(value) {
 }
 
 /**
+ * 把 `workspaceRegistry.list()` 的条目解析成 `{ path, title }`。
+ *
+ * DSH 0.4.0-rc.1 起 Workspace 不再带 `path`：一个工作区拥有环境（`defaultEnvironmentId`），
+ * 主目录要经 `registry.environments.mainDirectory(id)` 读取。旧宿主（或测试夹具）仍提供
+ * `path` 时按原样回退，避免把整个 `session_projects` 弄坏。
+ *
+ * @param {any} registry `ctx.get("workspaceRegistry")` 的返回值。
+ * @returns {{ path: string, title: string }[]} 注册项目（保持注册表顺序）。
+ */
+export function registeredWorkspaces(registry) {
+  const list = typeof registry?.list === "function" ? registry.list() ?? [] : [];
+  const environments = registry?.environments;
+  const resolved = [];
+  for (const workspace of list) {
+    let path = "";
+    const environmentId = workspace?.defaultEnvironmentId;
+    if (environmentId !== undefined && environmentId !== null && typeof environments?.mainDirectory === "function") {
+      try {
+        const main = environments.mainDirectory(environmentId);
+        if (typeof main === "string") path = main;
+      } catch {
+        /* 环境缺失或资源不可用时退回旧字段。 */
+      }
+    }
+    if (path === "" && typeof workspace?.path === "string") path = workspace.path;
+    resolved.push({ path, title: workspace?.title });
+  }
+  return resolved;
+}
+
+/**
  * 把注册表与会话记录合成项目索引。
  * @param {readonly {path: string, title: string}[]} workspaces 注册项目（注册表顺序）。
  * @param {readonly {header: any, live: boolean, persisted: boolean}[]} records 全部会话记录。
@@ -197,10 +228,7 @@ export async function executeProjects(ctx, config, args, exec) {
   const signal = exec?.signal;
   const caller = await resolveCaller(ctx, exec, signal);
   const registry = ctx.get("workspaceRegistry");
-  const workspaces =
-    registry === undefined
-      ? []
-      : registry.list().map((workspace) => ({ path: workspace.path, title: workspace.title }));
+  const workspaces = registry === undefined ? [] : registeredWorkspaces(registry);
   const records = await ctx.sessionQuery.listSessions(signal);
   const index = buildProjectIndex(workspaces, records);
   const includeUnregistered = args?.include_unregistered === true;

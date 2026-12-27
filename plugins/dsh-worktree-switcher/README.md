@@ -40,7 +40,7 @@
 | 文件 | 职责 |
 |---|---|
 | `lib/index.js` | Host 半：`/dsh-worktree-switcher/api` JSON 路由；列出工作树/分支，执行切换与创建工作树 |
-| `lib/client.js` | 浏览器半：遮住 `conversation.hero.options` 的 `forge-panel.worktree` 单元，渲染胶囊、菜单与新建对话框 |
+| `lib/client.js` | 浏览器半：以 `priority: -1` 遮住 `conversation.hero.options` 的内置工作树单元（DSH 0.4.0-rc.1 起 id 为 `worktree-ui.option`），渲染胶囊、菜单与新建对话框 |
 | `cordis.patch.yml` | 插入 `worktree-switcher` 行 |
 | `locale/*.json` | 插件市场 / 插件管理页的标题与描述 |
 
@@ -74,3 +74,4 @@ npm test        # 宿主集成测试（真实临时 git 仓库）+ 客户端纯�
 - 切换只对**新建会话**那一行生效；已开始的会话请新开会话选择分支。
 - 远程分支不会自动 fetch；不处理子模块初始化与 LFS 实体拉取。
 - 在池内新建的工作树不会被归档自动回收（保留更安全；需要时手动清理）。
+- DSH 0.4.0-rc.1 适配：内置工作树选项已拆到 `@deepseek-ai/dsh-client-ui-worktree`，id 为 `worktree-ui.option`；本插件 0.1.2 起以同名 id 继续遮罩它，若内置条目的 id 或 priority 语义再变，本插件会与内置控件并存（自身切换功能仍可用）。
