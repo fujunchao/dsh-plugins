@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-notify",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
   "description": "Windows 11 toast notifications when a DSH session finishes, asks you a question, or fails — click to jump back to that session",
   "keywords": [

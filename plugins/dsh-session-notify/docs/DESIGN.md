@@ -128,6 +128,7 @@ dsh-session-notify/
 ## 10. 关键实现要点
 
 - **不 require 任何 `@deepseek-ai/*` Client 包**（`practices.md` 明令禁止），设置卡片手写 DOM/React，样式用 `--dsw-alias-*` token，类名加 `dsn-` 前缀。
+- **关联服务键用冒号**：`exports.inject` 写 `uiSession:sessionStatus`（DSH 0.4.0-rc.1 起）；属性访问仍是 `uiSession.sessionStatus`。
 - **客户端半不 import 模块**：写成 `window.__ModuleLoader__.load({id, factory})` 形式，`require('react')` 由浏览器模块表提供。
 - **所有监听用 `ctx.effect()` 注册并返回清理**。
 - **不往 `document.body` 追加常驻 DOM**：设置卡片走 slot；只有通知逻辑不需要 DOM。
@@ -179,3 +180,31 @@ dsh-session-notify/
 ### 13.3 验证方式（可复现）
 
 在 `client.js` 里临时挂一段 `setTimeout` 自检，按不同 tag 长度 / 选项依次 `new Notification()` 并记录 `onshow` / `onerror`；宿主半开一个 `/trace` 路由回收结果。结论确定后整段自检与 `/trace`、`/stats` 路由一并删除（未进 v1 代码）。
+
+## 14. 2026-12-29 点击回跳修复（v0.1.5）
+
+### 14.1 复现与根因
+
+在 DSH 0.4.0-rc.1 / Electron 44.11.5 / Windows 11 上，弹出一条带 `requireInteraction: true` 的 Web Notification，用真实鼠标点击 toast 正文：
+
+- toast 会被 Windows 正常点掉（说明点击命中了）；
+- 渲染进程的 `onclick` 不触发，宿主半 `/raise` 计数不变；
+- 若 DSH 最小化，点击后仍是最小化；通知中心里的条目同样不触发 `onclick`；
+- 单独验证：`explorer.exe dsh://open` 能还原并置前窗口；渲染进程 `POST /raise` 返回 `200 {"ok":true,"raised":true}`。所以问题不在 `dsh://` 协议或宿主拉起。
+
+根因是 v1 依赖的 **Web Notification `onclick` 回调**：Electron 生成的默认 toast XML 没有 `launch` 参数。Windows 11 真实点击 toast 正文时，激活走系统/COM 路径（通知中心更是已知不回传 `onclick`），没有可匹配的 tag/参数落到渲染进程的 `Notification` 对象上。旧验证脚本点击的是 toast 底部的「关闭」按钮（旧 Electron 会把该按钮误判为 `click`），因此误以为正文点击也可用。
+
+### 14.2 修复方案
+
+1. 宿主半注册当前用户协议 `dsh-session-notify://`（`HKCU\Software\Classes\dsh-session-notify`），指向 `lib/notify-click.ps1`；停用时只在命令仍指向本插件脚本时移除。
+2. 宿主半新增 `POST /dsh-session-notify/toast`：用 `lib/toast.ps1`（PowerShell + WinRT）生成 toast XML，根节点带 `launch="dsh-session-notify://click?session=<id>"` 与 `activationType="protocol"`、`scenario="reminder"`。保留短 tag 与「关闭」按钮。
+3. 用户点击后，`notify-click.ps1` 把会话 id 与时间戳写入 `~/.dsh/session-notify-pending.json`，再执行 `explorer.exe dsh://open` 还原/置前 DSH 窗口。
+4. 客户端在窗口 `focus` / `visibilitychange` 时以及通知发出后 10 分钟内每 1.5 秒轮询 `GET /dsh-session-notify/pending`；宿主半读取并删除文件（2 分钟过期），客户端校验会话仍在列表后调用 `uiWorkspace.openSession(sessionId)`。
+5. 协议注册失败或宿主 toast 失败时，客户端退回原来的 Web Notification 路径；渲染进程仍保留 `/raise` 与 `/text` 路由兼容旧客户端。
+6. 「发一条测试通知」也改走同一条宿主 toast 路径，并带上当前主视图的会话 id，所以点测试通知会真实回到当前会话。
+
+### 14.3 回归验证
+
+- `npm test`：新增宿主核心纯函数测试与客户端 VM 运行时测试——完成的轮次走 `/toast`、不重复创建 Web Notification、聚焦后消费 `/pending` 并调用 `openSession`；宿主 toast 不可用时回退浏览器通知，且点击仍回跳。
+- 真机端到端：设置页「发一条测试通知」→ 检查 toast XML 的 `launch` 含当前会话 id → 真实点击 toast 正文 → 协议脚本写入 pending → DSH 窗口置前 → 渲染进程消费 pending 并把主视图切回目标会话（从插件设置页回到对话）。另用协议 URI 手动指定另一个会话，确认主视图切到该会话。
+- 点击通知中心条目的路径由系统 `launch` 协议激活统一处理；弹窗正文点击已实测。

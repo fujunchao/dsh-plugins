@@ -114,10 +114,36 @@ test('notification tags are short hashes, never the raw session id', () => {
   assert.ok('sn-'.length + Math.ceil(Math.log(2 ** 32) / Math.log(36)) <= 48, 'the longest tag stays under the Windows limit')
 })
 
-// Without requireInteraction Windows treats the toast as a plain banner: a click neither dismisses
-// it nor calls onclick, so "click to jump back" silently stops working.
-test('notifications stay interactive so a click is delivered', () => {
+// 宿主 toast 不可用时退回浏览器通知；这条回退仍要保留 requireInteraction 的旧约束。
+test('browser notification fallback stays interactive', () => {
   assert.match(clientSource, /new Notification\(title, \{ body, tag, requireInteraction: true \}\)/u)
+})
+
+// Windows 下 Web Notification 的 onclick 收不到真实点击。主路径必须由宿主半生成带 launch 的
+// toast，点击后通过协议写待跳转会话并拉起窗口，渲染进程再消费它切会话。
+test('host toast carries a protocol launch and the click handoff is wired end to end', () => {
+  const hostToastScript = read('lib/toast.ps1')
+  const clickScript = read('lib/notify-click.ps1')
+  assert.match(hostToastScript, /activationType="protocol"/u)
+  assert.match(hostToastScript, /launch="\$launch"/u)
+  assert.match(hostToastScript, /ToastNotificationManager/u)
+  assert.match(clickScript, /session-notify-pending\.json/u)
+  assert.match(clickScript, /explorer\.exe/u)
+  assert.match(clickScript, /dsh:\/\/open/u)
+  assert.match(hostSource, /registerClickProtocol/u)
+  assert.match(hostSource, /route === '\/toast'/u)
+  assert.match(hostSource, /route === '\/pending'/u)
+  assert.match(hostSource, /toastLaunchUri/u)
+})
+
+test('renderer prefers the host toast and consumes the pending click result', () => {
+  assert.match(clientSource, /TOAST_URL = '\/dsh-session-notify\/toast'/u)
+  assert.match(clientSource, /PENDING_URL = '\/dsh-session-notify\/pending'/u)
+  assert.match(clientSource, /const showToast = async/u)
+  assert.match(clientSource, /onHostToastShown/u)
+  assert.match(clientSource, /window\.addEventListener\('focus'/u)
+  assert.match(clientSource, /document\.addEventListener\('visibilitychange'/u)
+  assert.match(clientSource, /previewToast/u)
 })
 
 test('the client waits for configForms before registering its settings card', () => {

@@ -3,15 +3,15 @@
  *
  * 主战场。职责：
  *   1. 观察会话状态，判断「从干活变成等你」；
- *   2. 弹 Windows 11 原生通知（window.Notification）；
- *   3. 点击时先切会话、再请宿主半把窗口拉前台；
+ *   2. 请宿主半弹带协议 launch 的 Windows 11 原生通知；
+ *   3. 点击由协议脚本记录会话并拉起窗口，渲染进程消费后切会话；
  *   4. 提供「设置 → 插件」里的配置卡片。
  *
- * 关键事实（本机实测，Electron 44.7.0 / Win11 26100）：
- *   - window.Notification 可用，permission 默认 granted，无权限弹窗；
- *   - 能弹真 toast，点击回调可靠（窗口最小化、页面 hidden 时也触发）；
- *   - 点击**不会**激活窗口 —— 所以要宿主半帮忙；
- *   - 同 tag 再发即替换，不同 tag 并列。
+ * 关键事实（本机实测，DSH 0.4.0-rc.1 / Electron 44.11.5 / Win11）：
+ *   - window.Notification 能弹 toast，但真实点击（正文或通知中心）不会可靠
+ *     触发 onclick；点击也无法激活窗口；
+ *   - 因此主路径改由宿主半用 toast XML 的 launch 属性走自定义协议，
+ *     点击时写待跳转会话 + 拉起 DSH；window.Notification 只作回退。
  *
  * 纪律（dsh-doc/practices.md）：
  *   - 不 require 任何 @deepseek-ai/* 客户端包；
@@ -35,6 +35,11 @@ window.__ModuleLoader__.load({
     const STYLE_ID = 'dsh-session-notify/client';
     const RAISE_URL = '/dsh-session-notify/raise';
     const TEXT_URL = '/dsh-session-notify/text';
+    const TOAST_URL = '/dsh-session-notify/toast';
+    const PENDING_URL = '/dsh-session-notify/pending';
+    /** 一条通知发出后等待点击结果的轮询间隔与最长时间。 */
+    const PENDING_POLL_MS = 1_500;
+    const PENDING_WATCH_MS = 10 * 60_000;
 
     /** 限流：滑动窗口与上限。 */
     const WINDOW_MS = 60_000;
@@ -214,6 +219,8 @@ window.__ModuleLoader__.load({
        * @param {(sessionId: string) => void} deps.openSession - 跳转到会话。
        * @param {() => void} deps.raiseWindow - 请宿主半拉窗口。
        * @param {(sessionId: string) => 'ok' | 'archived' | 'gone'} deps.sessionState - 会话可打开性。
+       * @param {(payload: object) => Promise<boolean>} [deps.showToast] - 请宿主半显示带协议回调的系统 toast。
+       * @param {() => void} [deps.onHostToastShown] - 宿主半 toast 已显示，开始观察点击结果。
        */
       constructor(deps) {
         this.deps = deps;
@@ -228,6 +235,9 @@ window.__ModuleLoader__.load({
         /** @type {ReturnType<typeof setTimeout> | undefined} 汇总补发的定时器。 */
         this.summaryTimer = undefined;
         this.disposed = false;
+        /** 同 tag 的最新一次宿主 toast 尝试序号，避免旧的失败回退覆盖新通知。 */
+        this.sequence = 0;
+        this.latestAttempt = new Map();
       }
 
       /** 当前环境能否发通知。 */
@@ -240,10 +250,48 @@ window.__ModuleLoader__.load({
        * @param {string} tag - 去重键；同 tag 替换旧通知。
        * @param {string} title - 标题。
        * @param {string} body - 正文。
+       * @param {() => void} [onClick] - 浏览器通知的点击行为（宿主 toast 走协议，不使用它）。
+       * @param {string} [sessionId] - 点击后要回到的会话；空串表示只拉窗口。
+       * @returns {boolean} 是否真的发出了。
+       */
+      show(tag, title, body, onClick, sessionId = '') {
+        if (this.disposed) return false;
+
+        if (this.deps.showToast !== undefined) {
+          const attempt = ++this.sequence;
+          this.latestAttempt.set(tag, attempt);
+          let pending;
+          try {
+            pending = this.deps.showToast({ tag, title, body, sessionId });
+          } catch {
+            pending = undefined;
+          }
+          if (pending !== undefined) {
+            Promise.resolve(pending).then((shown) => {
+              if (this.disposed) return;
+              if (shown) {
+                this.deps.onHostToastShown?.();
+                return;
+              }
+              if (this.latestAttempt.get(tag) === attempt) this.showBrowser(tag, title, body, onClick);
+            }).catch(() => {
+              if (!this.disposed && this.latestAttempt.get(tag) === attempt) this.showBrowser(tag, title, body, onClick);
+            });
+            return true;
+          }
+        }
+        return this.showBrowser(tag, title, body, onClick);
+      }
+
+      /**
+       * 退回浏览器 Web Notification（宿主 toast 不可用或失败时）。
+       * @param {string} tag - 去重键。
+       * @param {string} title - 标题。
+       * @param {string} body - 正文。
        * @param {() => void} [onClick] - 点击行为。
        * @returns {boolean} 是否真的发出了。
        */
-      show(tag, title, body, onClick) {
+      showBrowser(tag, title, body, onClick) {
         if (this.disposed) return false;
         if (!Notifier.supported()) return false;
         const previous = this.live.get(tag);
@@ -259,10 +307,8 @@ window.__ModuleLoader__.load({
         }
         let notification;
         try {
-          // requireInteraction 不是为了「更醒目」，而是**点击能生效的前提**：
-          // 实测本机（Electron 44.7.0 / Win11 26100），不带它的 toast 被点中后
-          // 既不解散也不回调 onclick（Windows 只把它当纯横幅），带它的 toast 才是
-          // 可交互通知，onclick 正常触发。代价是通知会留在屏幕上直到被点掉。
+          // 回退路径保留 requireInteraction：它在旧环境里能让 toast 变成可交互通知。
+          // 当前环境真正可靠的点击回跳走宿主半的协议 toast，不依赖这个回调。
           notification = new Notification(title, { body, tag, requireInteraction: true });
         } catch (error) {
           console.warn('[dsh-session-notify] 创建通知失败：', error);
@@ -332,7 +378,7 @@ window.__ModuleLoader__.load({
           this.show('sn-summary', 'DSH', text, () => {
             // 汇总不知道你想看哪个，只把窗口拉回来。
             this.deps.raiseWindow();
-          });
+          }, '');
         }, delay);
       }
 
@@ -353,6 +399,7 @@ window.__ModuleLoader__.load({
           }
         }
         this.live.clear();
+        this.latestAttempt.clear();
       }
     }
 
@@ -397,7 +444,7 @@ window.__ModuleLoader__.load({
      * @returns {import('react').ReactElement | string} 卡片。
      */
     function NotifySettingsCard(props) {
-      const { view = 'page', scope, t } = props;
+      const { view = 'page', scope, t, previewToast } = props;
       const snapshot = React.useSyncExternalStore(
         (onChange) => scope.subscribe(onChange),
         () => scope.getSnapshot(),
@@ -446,20 +493,10 @@ window.__ModuleLoader__.load({
 
       /** 发一条测试通知，验证权限与通路。 */
       const preview = () => {
-        if (typeof Notification === 'undefined') {
-          setNote({ tone: 'bad', text: t('unsupported') });
-          return;
-        }
-        if (Notification.permission !== 'granted') {
-          setNote({ tone: 'bad', text: t('denied') });
-          return;
-        }
-        new Notification(t('previewTitle'), {
-          body: t('previewBody'),
-          tag: 'sn-preview',
-          requireInteraction: true,
-        });
-        setNote({ tone: 'ok', text: t('previewSent') });
+        const shown = typeof previewToast === 'function' ? previewToast() : false;
+        setNote(shown
+          ? { tone: 'ok', text: t('previewSent') }
+          : { tone: 'bad', text: t('unsupported') });
       };
 
       /**
@@ -638,11 +675,50 @@ window.__ModuleLoader__.load({
         return list.byId[sessionId] === undefined ? 'gone' : 'ok';
       };
 
+      /**
+       * 当前主视图的会话。设置页里的测试通知用它验证「点完回到当前会话」。
+       * @returns {string} 会话标识；没有主视图时为空串。
+       */
+      const currentSessionId = () => {
+        if (sessions === undefined) return '';
+        const list = sessions.list.getSnapshot();
+        if (list === undefined || list.phase !== 'ready' || !Array.isArray(list.ids)) return '';
+        for (const id of list.ids) {
+          if ((list.byId[id]?.retainedBy?.mainView ?? 0) > 0) return id;
+        }
+        return '';
+      };
+
+      /**
+       * 请宿主半显示带协议回调的系统 toast。失败时由 Notifier 退回浏览器通知。
+       * @param {object} payload - toast 内容与会话。
+       * @returns {Promise<boolean>} 是否成功显示。
+       */
+      const showToast = async (payload) => {
+        try {
+          const response = await fetch(TOAST_URL, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          if (!response.ok) return false;
+          const body = await response.json().catch(() => null);
+          return body?.ok === true;
+        } catch {
+          return false;
+        }
+      };
+
+      /** 由下面的待跳转观察器赋值；Notifier 里延迟调用。 */
+      let startPendingWatch = () => {};
+
       const notifier = new Notifier({
         config: readConfig,
         t,
         raiseWindow,
         sessionState,
+        showToast,
+        onHostToastShown: () => startPendingWatch(),
         openSession: (sessionId) => {
           if (uiWorkspace === undefined) return;
           try {
@@ -653,6 +729,76 @@ window.__ModuleLoader__.load({
         },
       });
       ctx.effect(() => () => notifier.dispose(), 'session-notify: notifier');
+
+      let pendingTimer;
+      let pendingDeadline = 0;
+      let pendingBusy = false;
+
+      /** 停止轮询；不影响已经发出的通知。 */
+      const stopPendingWatch = () => {
+        if (pendingTimer !== undefined) {
+          clearInterval(pendingTimer);
+          pendingTimer = undefined;
+        }
+      };
+
+      /**
+       * 取一次宿主半记录的待跳转会话并消费它。点击 toast 后由协议脚本写入，
+       * 窗口重新聚焦或轮询时到达这里。
+       */
+      const consumePending = async () => {
+        if (pendingBusy) return;
+        if (typeof document !== 'undefined' && document.hidden === true) return;
+        pendingBusy = true;
+        try {
+          const response = await fetch(PENDING_URL, { cache: 'no-store' });
+          if (!response.ok) return;
+          const body = await response.json();
+          const sessionId = body?.sessionId;
+          if (typeof sessionId === 'string' && sessionId !== '' && sessionState(sessionId) === 'ok') {
+            notifier.deps.openSession(sessionId);
+          }
+        } catch {
+          /* 宿主半暂时不可达；下次轮询或聚焦再试 */
+        } finally {
+          pendingBusy = false;
+        }
+      };
+
+      startPendingWatch = () => {
+        pendingDeadline = Date.now() + PENDING_WATCH_MS;
+        if (pendingTimer !== undefined) return;
+        pendingTimer = setInterval(() => {
+          if (Date.now() > pendingDeadline) {
+            stopPendingWatch();
+            return;
+          }
+          void consumePending();
+        }, PENDING_POLL_MS);
+      };
+
+      ctx.effect(() => {
+        const onFocus = () => { void consumePending(); };
+        const onVisibility = () => {
+          if (document.hidden !== true) void consumePending();
+        };
+        window.addEventListener('focus', onFocus);
+        document.addEventListener('visibilitychange', onVisibility);
+        return () => {
+          window.removeEventListener('focus', onFocus);
+          document.removeEventListener('visibilitychange', onVisibility);
+          stopPendingWatch();
+        };
+      }, 'session-notify: pending click');
+
+      /** 发一条测试通知；点击后回到当前会话并拉回窗口。 */
+      const previewToast = () => {
+        const sessionId = currentSessionId();
+        return notifier.show('sn-preview', t('previewTitle'), t('previewBody'), () => {
+          if (sessionId !== '' && sessionState(sessionId) === 'ok') notifier.deps.openSession(sessionId);
+          raiseWindow();
+        }, sessionId);
+      };
 
       /**
        * 读会话的标题与工作目录。
@@ -712,7 +858,7 @@ window.__ModuleLoader__.load({
             notifier.show(tag, titleOf(sessionId, label), body, () => {
               if (sessionState(sessionId) === 'ok') notifier.deps.openSession(sessionId);
               raiseWindow();
-            });
+            }, sessionId);
           });
         };
 
@@ -896,7 +1042,7 @@ window.__ModuleLoader__.load({
           order: 60,
           label: () => t('title'),
           locale: LOCALE_NS,
-          inject: () => ({ scope, t }),
+          inject: () => ({ scope, t, previewToast }),
         }, NotifySettingsCard))), 'session-notify: settings card');
       }
     };

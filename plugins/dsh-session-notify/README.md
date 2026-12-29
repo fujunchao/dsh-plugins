@@ -65,8 +65,6 @@ DSH 插件页 → **发现** → **添加索引源** → 粘贴索引地址 `htt
 
 ## 工作原理
 
-> 客户端 `exports.inject` 里这个关联服务键写作 `uiSession:sessionStatus`（DSH `0.4.0-rc.1` 起用冒号分隔）；属性访问仍是 `ctx.uiSession.sessionStatus`，监听代码不变。
-
 ```
 ┌─ 浏览器半（lib/client.js，渲染进程） ─────────────────┐
 │ 观察 ctx.uiSession.sessionStatus 的 running 翻转      │
@@ -74,33 +72,42 @@ DSH 插件页 → **发现** → **添加索引源** → 粘贴索引地址 `htt
 │    ↓                                                 │
 │ 问宿主半「这一轮为什么结束、最后说了什么」             │
 │    ↓                                                 │
-│ new Notification(title, { body, tag })   ← 真 toast   │
-│    ↓ 用户点击                                         │
-│ ctx.uiWorkspace.openSession(id)  →  POST /raise      │
+│ POST /dsh-session-notify/toast                        │
+│   { tag, title, body, sessionId }                     │
+│    ↓ 窗口重新聚焦 / 轮询 GET /pending                 │
+│ ctx.uiWorkspace.openSession(sessionId)                │
 └──────────────────────────────────────────────────────┘
 ┌─ 宿主半（lib/index.js，Node 子进程） ─────────────────┐
-│ 订阅 session/event，缓存每个会话的                    │
-│   · 最后一条 assistant/message 的文本                 │
-│   · 最近一次 turn/end 的 reason                      │
-│ GET  /dsh-session-notify/text?sessionId=…  → 给它     │
-│ POST /dsh-session-notify/raise → spawn explorer.exe   │
-│                                   dsh://open          │
+│ 注册 dsh-session-notify:// 点击协议                   │
+│ 用 lib/toast.ps1 发带 launch 参数的 WinRT toast       │
+│ GET  /pending → 读并删除待跳转会话                    │
+└──────────────────────────────────────────────────────┘
+         ↓ 用户点击 toast（弹窗或通知中心都走协议）
+┌─ 协议处理（lib/notify-click.ps1） ────────────────────┐
+│ 写 ~/.dsh/session-notify-pending.json                 │
+│ explorer.exe dsh://open → 还原并置前 DSH 窗口          │
 └──────────────────────────────────────────────────────┘
 ```
 
+> 客户端 `exports.inject` 里这个关联服务键写作 `uiSession:sessionStatus`（DSH `0.4.0-rc.1` 起用冒号分隔）；属性访问仍是 `ctx.uiSession.sessionStatus`，监听代码不变。
+
 ### 为什么点通知需要宿主半帮忙
 
-`window.Notification` 走 Chromium 的 Web Notification 通道，**不需要**任何 AUMID / COM / 快捷方式注册就能在 Win11 上弹真 toast（实测 Win11 26100 + Electron 44.7.0），点击回调也可靠 —— 窗口最小化、页面 `hidden` 时照样触发。
+`window.Notification` 能弹真 toast，但在当前 DSH 桌面环境（Electron 44.11.5 / Win11）里，真实点击 toast 正文或通知中心里的条目**不会**把 `onclick` 送回渲染进程；toast 也没有携带 `launch` 参数，系统激活时没有可用于回跳的入口。旧实现依赖 `onclick` 先切会话再 `POST /raise`，于是用户点完通知，窗口和会话都不动。
 
-但点击**不会**激活 `BrowserWindow`：渲染进程没有窗口控制权。所以点击后还要请宿主半拉起窗口。宿主半用 `explorer.exe dsh://open` 走 ShellExecute 触发 DSH 自己的 `dsh://` 协议，主进程收到后执行 `restore() → show() → focus()`。
+现在的做法：宿主半用 WinRT 生成 toast XML，给根节点带上 `launch="dsh-session-notify://click?session=<id>"` 和 `activationType="protocol"`。用户点击后，Windows 调用我们注册的协议脚本；脚本先把目标会话写进 `~/.dsh/session-notify-pending.json`，再用 `explorer.exe dsh://open` 触发 DSH 自己的协议把窗口还原置前。渲染进程在窗口重新聚焦时（以及通知发出后 10 分钟内的定时轮询中）读取并消费待跳转会话，调用 `uiWorkspace.openSession(sessionId)`。
 
 > 直接 `spawn` DSH 的 exe 是不行的：宿主进程带着 `ELECTRON_RUN_AS_NODE=1`，子进程会继承它，被启动的「应用」实际跑成纯 Node 并立刻退出。走 `explorer.exe` 绕开了这个继承。
 
-### 两条踩过的硬约束（都不是文档里能查到的）
+> 点击协议注册在 `HKCU\Software\Classes\dsh-session-notify`，只写当前用户，不需要管理员权限；插件卸载/停用时会移除自己的注册。显示 toast 与协议处理依赖 Windows 自带的 `powershell.exe`，不需要额外安装依赖。
+
+### 几条踩过的硬约束（都不是文档里能查到的）
 
 **1. `tag` 不能长。** Windows 的 toast tag 有长度上限：实测 48 字符正常，**56 字符起 Chromium 静默丢弃整条通知** —— `new Notification()` 不抛错、不触发 `onerror`，`onshow` 也永远不来，屏幕上什么都没有。会话 id 本身就有 36 字符，`session-notify-<sessionId>` 是 51 字符，正好越界，于是所有真实通知都不弹（这就是本插件开发时卡住的那个 bug）。所以 tag 用会话 id 的 32 位 FNV-1a 哈希：`sn-<base36>`，固定 10 字符。
 
-**2. `requireInteraction: true` 是点击能生效的前提。** 不带它时，toast 被点中后既不解散也不回调 `onclick`（Windows 只把它当纯横幅）；带上它才变成可交互通知。代价是通知会留在屏幕上直到被点掉或关闭 —— 对「跑完了，回来看看」这种提醒是合适的，且已有 60 秒 3 条的限流兜底。
+**2. `requireInteraction: true` 只在浏览器通知回退路径里保留。** 主路径的宿主 toast 显式使用 `scenario="reminder"`，效果同样是留在屏幕上直到被点掉。真正的点击回跳不依赖 Web Notification 的 `onclick`。
+
+**3. 默认 Web Notification 的正文点击不会可靠回传 `onclick`。** Electron/Windows 下，点击 toast 正文或通知中心条目时，没有 `launch` 参数的 toast 激活不到渲染进程里的 `Notification` 对象；必须由宿主半生成带 `launch` 的自定义 toast，点击才有一个稳定的协议入口。
 
 ### 为什么要问宿主半「为什么结束」
 
@@ -110,6 +117,7 @@ DSH 插件页 → **发现** → **添加索引源** → 粘贴索引地址 `htt
 
 - **进程退出后收不到通知** —— 通知是渲染进程发的，DSH 关了就没有渲染进程了。
 - **不支持浏览器版**（`http://127.0.0.1:<port>`）—— 页面拿不到 `dsh://` 的窗口控制权，`/raise` 也会因为不是桌面端而返回 `raised: false`。
+- **仅 Windows 桌面版**：主路径依赖 Windows toast 与 `HKCU` 协议注册；协议注册失败时会退回 Web Notification，但回退路径的点击回跳能力受 Electron 限制。
 - **通知里没有「回复 / 稍后」按钮** —— v1 只做一个动作：点进来。
 - **通知会留在屏幕上直到被点掉** —— 这是 `requireInteraction` 的代价，也是点击能生效的前提（见上一节）。
 - **不检测勿扰（DND）模式** —— 那需要 FFI 调 `SHQueryUserNotificationState`。系统自己在勿扰时会静音 toast。

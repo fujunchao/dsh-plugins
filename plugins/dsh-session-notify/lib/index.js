@@ -13,8 +13,13 @@
  * ELECTRON_RUN_AS_NODE 导致立刻退出」的坑（实测）。
  */
 
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import z from '@deepseek-ai/schemastery'
+import { CLICK_PROTOCOL, consumePendingSession, normalizeToastPayload, toastLaunchUri } from './notify-core.js'
 
 export const name = 'dsh-session-notify'
 export const inject = ['webServer']
@@ -24,6 +29,161 @@ const PREFIX = '/dsh-session-notify'
 
 /** 同一窗口的拉起请求在这个间隔内只执行一次，避免连点放大成多次二次实例。 */
 const RAISE_DEBOUNCE_MS = 400
+
+/** 协议注册表位置（当前用户，无需管理员权限）。 */
+const CLICK_REGISTRY_KEY = 'HKCU\\Software\\Classes\\dsh-session-notify'
+
+/** 宿主半调用 PowerShell 显示 toast 的超时。 */
+const TOAST_TIMEOUT_MS = 8_000
+
+/** 与宿主半同目录的两个 PowerShell 辅助脚本。 */
+const TOAST_SCRIPT = fileURLToPath(new URL('./toast.ps1', import.meta.url))
+const CLICK_SCRIPT = fileURLToPath(new URL('./notify-click.ps1', import.meta.url))
+
+/** 每次生成唯一 payload 文件的后缀。 */
+let toastSequence = 0
+
+/**
+ * 当前 DSH 桌面应用的 AUMID。Electron 未打包应用的默认规则是
+ * `electron.app.<应用名>`，而可执行文件名就是应用名。
+ * @returns {string} Windows toast 使用的 AUMID。
+ */
+function desktopAumid() {
+  const override = process.env.DSH_SESSION_NOTIFY_AUMID
+  if (typeof override === 'string' && override !== '') return override
+  const exe = basename(process.execPath ?? '', '.exe')
+  return exe === '' ? 'electron.app.DeepSeek Harness' : `electron.app.${exe}`
+}
+
+/**
+ * 注册自定义点击协议。失败时返回 false，客户端会退回浏览器通知。
+ * @returns {boolean} 是否可用。
+ */
+function registerClickProtocol() {
+  if (process.platform !== 'win32') return false
+  if (!existsSync(CLICK_SCRIPT)) return false
+  const command = `powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${CLICK_SCRIPT}" "%1"`
+  const add = (args) => spawnSync('reg.exe', args, { windowsHide: true, stdio: 'ignore' }).status === 0
+  return add(['add', CLICK_REGISTRY_KEY, '/ve', '/d', `URL:${CLICK_PROTOCOL}`, '/f'])
+    && add(['add', CLICK_REGISTRY_KEY, '/v', 'URL Protocol', '/d', '', '/f'])
+    && add(['add', `${CLICK_REGISTRY_KEY}\\shell\\open\\command`, '/ve', '/d', command, '/f'])
+}
+
+/**
+ * 只移除我们自己指向当前脚本的协议注册，不覆盖其他安装。
+ */
+function unregisterClickProtocol() {
+  if (process.platform !== 'win32') return
+  const query = spawnSync('reg.exe', ['query', `${CLICK_REGISTRY_KEY}\\shell\\open\\command`, '/ve'], {
+    encoding: 'utf8',
+    windowsHide: true,
+  })
+  if (query.status === 0 && String(query.stdout).includes(CLICK_SCRIPT)) {
+    spawnSync('reg.exe', ['delete', CLICK_REGISTRY_KEY, '/f'], { windowsHide: true, stdio: 'ignore' })
+  }
+}
+
+/**
+ * 用 PowerShell 的 WinRT 接口显示一条带 launch 参数的 Windows toast。
+ * @param {{ title: string, body: string, tag: string, sessionId: string }} content - 已校验的内容。
+ * @returns {Promise<boolean>} 是否成功交给系统显示。
+ */
+function showNativeToast(content) {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32' || !existsSync(TOAST_SCRIPT)) {
+      resolve(false)
+      return
+    }
+    toastSequence = (toastSequence + 1) % 1_000_000
+    const payloadPath = join(tmpdir(), `dsh-session-notify-${process.pid}-${Date.now()}-${toastSequence}.json`)
+    const payload = {
+      ...content,
+      launch: toastLaunchUri(content.sessionId),
+      aumid: desktopAumid(),
+    }
+    let settled = false
+    let timer
+    let stderr = ''
+    const finish = (ok) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try {
+        unlinkSync(payloadPath)
+      } catch {
+        /* 已删除 */
+      }
+      resolve(ok)
+    }
+    try {
+      writeFileSync(payloadPath, JSON.stringify(payload), 'utf8')
+    } catch (error) {
+      console.warn('[dsh-session-notify] 写 toast 载荷失败：', error)
+      finish(false)
+      return
+    }
+    let child
+    try {
+      child = spawn('powershell.exe', [
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-WindowStyle', 'Hidden', '-File', TOAST_SCRIPT, payloadPath,
+      ], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
+    } catch (error) {
+      console.warn('[dsh-session-notify] 启动 toast 脚本失败：', error)
+      finish(false)
+      return
+    }
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < 500) stderr += String(chunk)
+    })
+    child.on('error', (error) => {
+      console.warn('[dsh-session-notify] toast 脚本失败：', error)
+      finish(false)
+    })
+    child.on('close', (code) => {
+      if (code !== 0 && stderr !== '') console.warn('[dsh-session-notify] toast 脚本报错：', stderr.trim())
+      finish(code === 0)
+    })
+    timer = setTimeout(() => {
+      try {
+        child.kill()
+      } catch {
+        /* 已退出 */
+      }
+      finish(false)
+    }, TOAST_TIMEOUT_MS)
+  })
+}
+
+/**
+ * 读取 JSON 请求正文，带大小上限。
+ * @param {import('node:http').IncomingMessage} req - 请求。
+ * @param {number} limit - 最大字节数。
+ * @returns {Promise<any>} 解析后的 JSON。
+ */
+function readJsonBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    let size = 0
+    const chunks = []
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > limit) {
+        reject(new Error('body too large'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      } catch (error) {
+        reject(error)
+      }
+    })
+    req.on('error', reject)
+  })
+}
 
 /** 缓存多少个会话的「最后一条助手消息」。超出按插入序淘汰最旧的。 */
 const TEXT_CACHE_LIMIT = 300
@@ -98,6 +258,10 @@ function raiseWindow() {
 export function apply(ctx) {
   /** @type {number} 上一次成功发起拉起的时刻。 */
   let lastRaiseAt = 0
+
+  /** 点击协议是否可用；不可用时客户端退回 Web Notification。 */
+  const protocolReady = registerClickProtocol()
+  ctx.effect(() => () => unregisterClickProtocol(), 'session-notify: click protocol')
 
   /**
    * 每个会话最后一条助手消息的纯文本。客户端在弹通知时按需来取 ——
@@ -178,9 +342,62 @@ export function apply(ctx) {
     const dispose = ctx.webServer.register({
       kind: 'prefix',
       path: PREFIX,
-      handler: (req, res) => {
+      handler: async (req, res) => {
         const url = new URL(req.url ?? '/', 'http://dsh.local')
         const route = url.pathname.slice(PREFIX.length)
+
+        if (route === '/toast') {
+          if (req.method !== 'POST') {
+            res.writeHead(405, { 'content-type': 'text/plain' })
+            res.end('method not allowed')
+            return
+          }
+          if (!isLoopback(req)) {
+            res.writeHead(403, { 'content-type': 'text/plain' })
+            res.end('forbidden')
+            return
+          }
+          if (!protocolReady) {
+            res.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+            res.end(JSON.stringify({ ok: false, error: 'click protocol unavailable' }))
+            return
+          }
+          let input
+          try {
+            input = await readJsonBody(req, 16 * 1024)
+          } catch {
+            res.writeHead(400, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+            res.end(JSON.stringify({ ok: false, error: 'invalid json' }))
+            return
+          }
+          const content = normalizeToastPayload(input)
+          if (content === undefined) {
+            res.writeHead(400, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+            res.end(JSON.stringify({ ok: false, error: 'invalid toast payload' }))
+            return
+          }
+          const shown = await showNativeToast(content)
+          res.writeHead(shown ? 200 : 500, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+          res.end(JSON.stringify({ ok: shown }))
+          return
+        }
+
+        if (route === '/pending') {
+          if (req.method !== 'GET') {
+            res.writeHead(405, { 'content-type': 'text/plain' })
+            res.end('method not allowed')
+            return
+          }
+          if (!isLoopback(req)) {
+            res.writeHead(403, { 'content-type': 'text/plain' })
+            res.end('forbidden')
+            return
+          }
+          const pending = consumePendingSession()
+          res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+          res.end(JSON.stringify({ ok: true, sessionId: pending.sessionId }))
+          return
+        }
 
         if (route === '/raise') {
           if (req.method !== 'POST') {
@@ -204,7 +421,7 @@ export function apply(ctx) {
 
         if (route === '/health') {
           res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
-          res.end(JSON.stringify({ ok: true, platform: process.platform }))
+          res.end(JSON.stringify({ ok: true, platform: process.platform, protocolReady }))
           return
         }
 

@@ -2,13 +2,37 @@
 
 本文件记录 dsh-session-notify 的版本变更。
 
+## 0.1.5 · 2026-12-29
+
+修复点击 Windows 通知后不会回到 DSH 界面/对应会话。
+
+### 根因
+
+- 旧实现依赖 Web Notification 的 `onclick`：Electron 生成的 toast 没有 `launch` 参数，Windows 11 下点击 toast 正文或通知中心条目不会把点击送回渲染进程的 `Notification` 对象；toast 被点掉，但 `onclick` 不执行，窗口和会话都不动。
+- `dsh://open` 本身正常：`explorer.exe dsh://open` 能还原并置前窗口，渲染进程 `POST /dsh-session-notify/raise` 也返回成功。
+
+### 修复
+
+- 宿主半新增带 `launch="dsh-session-notify://click?session=<id>"`、`activationType="protocol"` 的 WinRT toast（`lib/toast.ps1`），点击由注册的 `dsh-session-notify://` 协议处理。
+- 协议处理脚本 `lib/notify-click.ps1` 先把目标会话写入 `~/.dsh/session-notify-pending.json`，再执行 `explorer.exe dsh://open` 还原/置前 DSH 窗口。
+- 渲染进程在窗口重新聚焦、页面恢复可见以及通知发出后 10 分钟内轮询 `GET /dsh-session-notify/pending`，消费到会话后调用 `uiWorkspace.openSession(sessionId)`。
+- 协议注册失败或宿主 toast 失败时回退到原来的 Web Notification 路径；旧客户端仍可使用 `/raise` 与 `/text`。
+- 「发一条测试通知」改走同一条宿主 toast 路径，并带当前主视图会话 id；点测试通知会真实回到当前会话。
+- 新增宿主纯逻辑测试、客户端 VM 运行时回归测试与打包契约断言。
+
+### 已知边界
+
+- 主路径仅 Windows 桌面版；协议注册写入当前用户 `HKCU\Software\Classes\dsh-session-notify`，停用/卸载插件时清理。
+- 显示 toast 与协议处理依赖 Windows 自带的 `powershell.exe`。
+- 浏览器通知回退路径的点击回跳仍受 Electron/Windows 的 `onclick` 限制。
+
 ## 0.1.4 · 2026-12-27
 
 适配 DSH 0.4.0-rc.1。
 
 ### 变更
 
-- `engines.dsh` 改为 `^0.4.0-rc.1`；`@deepseek-ai/schemastery` 对齐 rc.1 的 `~3.21.0`。
+- `engines.dsh` 改为 `^0.4.0-rc.1`。
 - 客户端 `exports.inject` 的关联服务键 `uiSession.sessionStatus` 改为 `uiSession:sessionStatus`
   （rc.1 冒号分隔）；其余 `slots` / `sessions` / `locale` / `configForms` / `uiSession` / `uiWorkspace` /
   `remote` 保留。属性访问仍是 `uiSession.sessionStatus`，源码其余部分无需改动。
