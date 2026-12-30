@@ -1605,6 +1605,8 @@ export function createSiYuanRoutes(options = {}) {
         if (!catalogued.ok) { sendJson(res, 503, catalogued); return; }
         const section = state?.section ?? '';
         sendJson(res, 200, succeed({
+          // 13 = 2026-12-30 契约 v13：memory_search 支持 topic/topicId 精确过滤、查询词是主题名时优先命中该主题、
+          // 多关键词按相关度排序；截断提示在已达 25 上限时不再建议「传更大的 limit」。
           // 12 = 2026-12-05 契约 v12：state 显式结项（closed）、召回二段式（弱相关）、候选过期出口、
           // `*` 记忆父工作区可见、注入预算 1500→2800 且当前状态按项目轮转、体检全库化、面板服务端搜索。
           // 11 = 2026-11-22 契约 v11：被动召回的候选池按相关度取（老但更相关的条目不再被时间序截断），
@@ -1612,7 +1614,7 @@ export function createSiYuanRoutes(options = {}) {
           // 10 = 2026-11-19 契约 v10：同主题候选确认时一并作废、候选不再被 200 条窗口藏掉（candidates/byStatus）、
           // entries 支持 offset 分页、新增 view=scopes；memory_read 受「记录已关闭」约束且一次批量写计数；
           // reconcile 用一条 SQL 对账（20 个 id 从 40 次请求降到 1–2 次）；写入回执带落点。
-          memoryContractVersion: 12,
+          memoryContractVersion: 13,
           catalog: catalogued.value.catalog, box: catalogued.value.box, availability: catalogued.value.availability,
           ring: store.peekRing().length, section, sectionChars: section.length,
           sessionId: state?.sessionId ?? null,

@@ -82,7 +82,7 @@ test('v8 路由：collapse-topic-drift 已下线，POST 报 400 invalid_action',
     assert.equal(failed.body.error.code, 'invalid_action', JSON.stringify(failed.body));
     assert.equal(failed.body.error.message.includes('collapse-topic-drift'), false, '动作清单里不该再提它');
     const info = await p.request(undefined, '/siyuan/memory', 'GET');
-    assert.equal(info.body.value.memoryContractVersion, 12);
+    assert.equal(info.body.value.memoryContractVersion, 13);
   } finally { await p.close(); }
 });
 
@@ -215,4 +215,3 @@ test('v8：memory_distill 的早退理由不再冒充「没有值得记住的」
   // 没有 reason 时保留原来的兜底文案。
   assert.match(text(undefined), /没有找到值得长期记住/u);
 });
-
