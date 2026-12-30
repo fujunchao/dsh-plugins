@@ -1,5 +1,6 @@
 /*
- * Headless harness for the dsh-quote-ref browser bundle.
+ * Headless harness for the quote section of the dsh-chat-ui browser bundle
+ * (originally dsh-quote-ref).
  *
  * The bundle is a classic script that only registers a factory on window.__ModuleLoader__.
  * This harness stubs the platform seed modules and a minimal cordis context, then exercises
@@ -43,7 +44,7 @@ function loadBundle() {
   const runner = new Function("window", "document", "fetch", "requestAnimationFrame", "cancelAnimationFrame", source);
   runner(win, undefined, undefined, () => 0, () => {});
   assert.ok(registration, "bundle must register a factory on window.__ModuleLoader__");
-  assert.equal(registration.id, "dsh-quote-ref");
+  assert.equal(registration.id, "dsh-chat-ui");
   const exports = registration.factory(requireShim);
   return { exports, test: exports.__test };
 }
@@ -114,7 +115,7 @@ const { exports: bundleExports, test: api } = loadBundle();
 
 test("bundle exports the cordis plugin shape", () => {
   assert.equal(typeof bundleExports.apply, "function");
-  assert.deepEqual(bundleExports.inject, ["slots", "locale", "inputTriggers", "conversation", "sessions"]);
+  assert.deepEqual(bundleExports.inject, ["slots", "locale", "configForms", "inputTriggers", "conversation", "sessions"]);
 });
 
 test("apply registers the reference source and the composer dock", () => {
@@ -123,7 +124,7 @@ test("apply registers the reference source and the composer dock", () => {
     conversation: { input: { shell() { return shell; } } },
     sessions: { scope() { return undefined; } },
   });
-  bundleExports.apply(ctx, undefined);
+  bundleExports.__sections.quote.apply(ctx, undefined);
 
   assert.equal(record.sources.length, 1, "one input-triggers source");
   const source = record.sources[0];
@@ -138,23 +139,23 @@ test("apply registers the reference source and the composer dock", () => {
   assert.equal(entry.options.name, "conversation.input.dock");
   assert.equal(entry.options.id, "quote-ref");
   assert.equal(entry.options.order, 30);
-  assert.equal(entry.options.locale, "quote-ref");
+  assert.equal(entry.options.locale, "chat-ui.quote");
   const injected = entry.options.inject("session-1");
   assert.equal(typeof injected.insertQuote, "function");
   assert.equal(typeof injected.warn, "function");
-  assert.equal(record.dictionaries["quote-ref"] !== undefined, true);
+  assert.equal(record.dictionaries["chat-ui.quote"] !== undefined, true);
 });
 
 test("candidates stay empty so the @ menu shows no quote rows", async () => {
   const { ctx, record } = makeCtx({});
-  bundleExports.apply(ctx, undefined);
+  bundleExports.__sections.quote.apply(ctx, undefined);
   const rows = await record.sources[0].candidates();
   assert.deepEqual(rows, []);
 });
 
 test("codec.serialize expands a chip ref into the model-facing quote block", async () => {
   const { ctx, record } = makeCtx({});
-  bundleExports.apply(ctx, undefined);
+  bundleExports.__sections.quote.apply(ctx, undefined);
   const ref = api.encodeQuote({ text: "第一行\n第二行", turn: 3, role: "assistant" });
   const text = await record.sources[0].codec.serialize(ref);
   assert.equal(text, "\n\n【对话引用 · 第 3 轮 · 助手】\n> 第一行\n> 第二行\n\n");
@@ -162,14 +163,14 @@ test("codec.serialize expands a chip ref into the model-facing quote block", asy
 
 test("codec.serialize degrades to plain text for a non-JSON ref", async () => {
   const { ctx, record } = makeCtx({});
-  bundleExports.apply(ctx, undefined);
+  bundleExports.__sections.quote.apply(ctx, undefined);
   const text = await record.sources[0].codec.serialize("裸文本");
   assert.equal(text, "\n\n【对话引用】\n> 裸文本\n\n");
 });
 
 test("maxChars truncates the model-facing text only", async () => {
   const { ctx, record } = makeCtx({});
-  bundleExports.apply(ctx, { maxChars: 240, includeOrigin: false });
+  bundleExports.__sections.quote.apply(ctx, { maxChars: 240, includeOrigin: false });
   const long = "x".repeat(500);
   const text = await record.sources[0].codec.serialize(api.encodeQuote({ text: long }));
   assert.equal(text, "\n\n【对话引用】\n> " + "x".repeat(240) + "\u2026\n\n");
@@ -196,7 +197,7 @@ test("chip payload uses the shipped field set and a session glyph", () => {
 test("insert uses the reference-chip path when the shell exposes it", () => {
   const shell = makeShell();
   const { ctx, record } = makeCtx({ conversation: { input: { shell() { return shell; } } } });
-  bundleExports.apply(ctx, undefined);
+  bundleExports.__sections.quote.apply(ctx, undefined);
   const injected = record.slots[0].options.inject("session-1");
   assert.equal(injected.insertQuote({ text: "选中内容", turn: 4, role: "assistant" }), "ok");
   assert.equal(shell.calls.length, 1);
@@ -210,7 +211,7 @@ test("insert uses the reference-chip path when the shell exposes it", () => {
 test("insert degrades to quoted plain text when insertReference is unavailable", () => {
   const shell = makeShell({ insertReference: undefined });
   const { ctx, record } = makeCtx({ conversation: { input: { shell() { return shell; } } } });
-  bundleExports.apply(ctx, undefined);
+  bundleExports.__sections.quote.apply(ctx, undefined);
   const injected = record.slots[0].options.inject("session-1");
   assert.equal(injected.insertQuote({ text: "甲乙", turn: 1 }), "ok");
   assert.equal(shell.calls[0].kind, "insertText");
@@ -219,7 +220,7 @@ test("insert degrades to quoted plain text when insertReference is unavailable",
 
 test("insert returns false when no shell exists for the session", () => {
   const { ctx, record } = makeCtx({ conversation: { input: { shell() { return undefined; } } } });
-  bundleExports.apply(ctx, undefined);
+  bundleExports.__sections.quote.apply(ctx, undefined);
   const injected = record.slots[0].options.inject("session-x");
   assert.equal(injected.insertQuote({ text: "x" }), "unavailable");
 });
@@ -227,7 +228,7 @@ test("insert returns false when no shell exists for the session", () => {
 test("empty selections are never inserted", () => {
   const shell = makeShell();
   const { ctx, record } = makeCtx({ conversation: { input: { shell() { return shell; } } } });
-  bundleExports.apply(ctx, undefined);
+  bundleExports.__sections.quote.apply(ctx, undefined);
   const injected = record.slots[0].options.inject("session-1");
   assert.equal(injected.insertQuote({ text: "   " }), "empty");
   assert.equal(shell.calls.length, 0);
@@ -318,7 +319,7 @@ test("the chip ref round-trips the source node key", () => {
 
 test("clicking a chip never throws without a DOM", async () => {
   const { ctx, record } = makeCtx({});
-  bundleExports.apply(ctx, undefined);
+  bundleExports.__sections.quote.apply(ctx, undefined);
   const source = record.sources[0];
   assert.equal(typeof source.openReference, "function");
   assert.equal(source.openReference({ sessionId: "s" }, { ref: api.encodeQuote({ text: "x", turn: 3 }) }), false);
@@ -328,7 +329,7 @@ test("a busy composer reports busy instead of a generic failure", () => {
   const shell = makeShell({ insertReference: undefined, snapshot: { draft: "draft", draftRev: 3, phase: "submitting", occurrences: [] } });
   shell.actions.insertText = () => false;
   const { ctx, record } = makeCtx({ conversation: { input: { shell() { return shell; } } } });
-  bundleExports.apply(ctx, undefined);
+  bundleExports.__sections.quote.apply(ctx, undefined);
   const injected = record.slots[0].options.inject("session-1");
   assert.equal(injected.insertQuote({ text: "x" }), "busy");
 });
@@ -336,7 +337,7 @@ test("a sending composer reports busy instead of a generic failure", () => {
   const shell = makeShell({ insertReference: undefined, snapshot: { draft: "draft", draftRev: 3, phase: "sending", occurrences: [] } });
   shell.actions.insertText = () => false;
   const { ctx, record } = makeCtx({ conversation: { input: { shell() { return shell; } } } });
-  bundleExports.apply(ctx, undefined);
+  bundleExports.__sections.quote.apply(ctx, undefined);
   const injected = record.slots[0].options.inject("session-1");
   assert.equal(injected.insertQuote({ text: "x" }), "busy");
 });
@@ -344,7 +345,7 @@ test("a plain composer with a refused insertion still reports a generic failure"
   const shell = makeShell({ insertReference: undefined, snapshot: { draft: "draft", draftRev: 3, phase: "plain", occurrences: [] } });
   shell.actions.insertText = () => false;
   const { ctx, record } = makeCtx({ conversation: { input: { shell() { return shell; } } } });
-  bundleExports.apply(ctx, undefined);
+  bundleExports.__sections.quote.apply(ctx, undefined);
   const injected = record.slots[0].options.inject("session-1");
   assert.equal(injected.insertQuote({ text: "x" }), "failed");
 });
@@ -361,7 +362,7 @@ test("locale dictionaries stay key-compatible", () => {
 });
 test("manifest declares the 0.4.0-rc.2 compatibility line", () => {
   const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "0.1.6");
+  assert.equal(pkg.version, "0.1.0");
   assert.equal(pkg.engines.dsh, "^0.4.0-rc.2");
 });
 test("manifest declares the rc.1 input-trigger service package", () => {

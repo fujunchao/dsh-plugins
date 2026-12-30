@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Chat surface enhancements",
+    "description": "Quote selected text into the composer, cap reasoning in a scrollable window, and add a per-reply stats strip (model, speed, tokens, cache, cost)."
+  }
+}

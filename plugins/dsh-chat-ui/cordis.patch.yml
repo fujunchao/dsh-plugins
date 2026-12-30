@@ -1,0 +1,25 @@
+# dsh-chat-ui bundle patch
+#
+# 往 profile 里插一行（行 id = 设置命名空间 = chat-ui）。本包收拢原
+# dsh-quote-ref / dsh-thinking-scroll / dsh-turn-stats 三个插件：
+#   - 对话引用：选中对话 → 输入框引用胶囊，发送时展开原文；
+#   - 思考块滚动：展开的思考正文限高 + 流式自动跟随；
+#   - 回复统计条：每条回复下方一行（模型/强度/均速/用时/Token/缓存/花费）。
+#
+# 行配置（全部可选，取值即 Config schema 的默认值）：
+#   maxChars      4000   一条引用最多送给模型多少字符（200–40000，超出截断）
+#   includeOrigin true    引用块头部是否带「第 N 轮 · 用户/助手」来源后缀
+#   probeUrl      ""      仅诊断用：设置后浏览器半在加载时发一个 GET 探针（默认不发任何网络请求）
+#   maxHeightVh   40      展开后思考正文的限高，单位视口百分比（20–80）
+#   autoFollow    true    流式输出时自动钉底跟随；手动上滚即暂停，滚回底部恢复
+#
+# 价目表与显示开关不在这里写：预置价放在 lib/index.js 的 PRESET_PRICES 里（代码默认值），
+# 这样「设置卡里改过的价格」不会被行配置重新覆盖，装上即为官方价，改完即生效。
+- insert:
+    - id: chat-ui
+      name: 'dsh-chat-ui'
+      config:
+        maxChars: 4000
+        includeOrigin: true
+        maxHeightVh: 40
+        autoFollow: true

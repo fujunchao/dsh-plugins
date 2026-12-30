@@ -25,10 +25,9 @@
 |---|---|---|
 | `dsh-clean-route` | 按规则表剔除系统提示词里会被上游识别为指纹的段落，工具声明原样透传 | 模型与供应商 |
 | `dsh-model-tuning` | 供应商与模型增删、每模型思考等级（含 Gemini xhigh 补丁托管）、新会话默认模型与档位 | 模型与供应商 |
-| `dsh-quote-ref` | 选中对话片段 → 输入框里的引用胶囊，发送时展开全文 | 界面 |
+| `dsh-chat-ui` | 对话区增强：选中对话文字引用到输入框、思考块展开限高滚动、每条回复下方的统计条（模型/强度/均速/用时/Token/缓存/花费） | 界面 |
 | `dsh-resume` | 会话中断后把发送键变成「▶ 继续」，带着中断现场继续未完成的工作 | 界面 |
 | `dsh-session-notify` | 会话跑完 / 代理提问 / 轮次出错时弹 Windows 11 原生通知，点通知回到对应会话 | 界面 |
-| `dsh-thinking-scroll` | 给展开的推理块加可滚动窗口，并跟随流式输出 | 界面 |
 | `dsh-workspace-recent` | 侧边栏项目按最近工作时间自动排序 | 界面 |
 | `dsh-worktree-switcher` | 新建会话栏可手动切换 Git 工作树与分支，支持切已有工作树、检出本地/远程分支或即席建分支 | 界面 |
 | `dsh-session-lens` | 跨项目只读会话浏览：列项目、跨区检索、按轮次阅读 | 工具与数据 |
@@ -91,6 +90,7 @@ npm run verify:install -- dsh-resume   # 真实 pnpm 安装一次索引里的 gi
 ## 说明
 
 - 这些插件原先分散在本机各目录、以 `link:` 方式安装在维护者自己的 profile 里；本仓库是它们的公开来源。`dsh-quote-ref`、`dsh-image-gen`、`dsh-research-team`、`dsh-session-vault`、`dsh-thinking-scroll`、`dsh-web-search-multi` 的独立仓库已归档（只读），不再更新，也不要再往里推。
+- `dsh-chat-ui` 0.1.0 合并了原 `dsh-quote-ref`、`dsh-thinking-scroll` 与仅在本机存在的 `dsh-turn-stats` 三个界面插件：一个包、一个设置卡、一个 `chat-ui` 行。前两个已从本索引下架（旧版本固定在旧 commit 上仍可安装，但不再更新）。
 - 市场索引是第三方内容：DSH 只校验格式，不校验声明。本索引由本仓库 CI 生成，安装前请核对确认框里的来源。
 
 ## 许可

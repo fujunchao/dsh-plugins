@@ -1,5 +1,5 @@
 /**
- * dsh-thinking-scroll 浏览器半的选择器回归测试。
+ * dsh-chat-ui 思考块滚动一节的选择器回归测试（原 dsh-thinking-scroll）。
  *
  * 用与 Web 外壳相同的 window.__ModuleLoader__ 入口加载真正的 lib/client.js，
  * 再用一棵按 0.3.0-rc.2 的 ReasoningRow 结构搭出来的最小 DOM 验证 bodyElementOf：
@@ -27,14 +27,15 @@ function loadClient() {
   };
   new Function("window", SOURCE)(windowStub);
   assert.ok(registration, "bundle must register a factory on window.__ModuleLoader__");
-  assert.equal(registration.id, "dsh-thinking-scroll");
+  assert.equal(registration.id, "dsh-chat-ui");
   const exports = registration.factory((name) => {
-    // 模块体只保存 React 引用，加载期不调用任何 hook。
+    // 模块体只保存 React / react-dom 引用，加载期不调用任何 hook。
     if (name === "react") return {};
+    if (name === "react-dom") return { createPortal: (child) => child };
     throw new Error(`unexpected require("${name}")`);
   });
   assert.equal(typeof exports.apply, "function");
-  assert.deepEqual(exports.inject, ["slots", "locale", "configForms"]);
+  assert.deepEqual(exports.inject, ["slots", "locale", "configForms", "inputTriggers", "conversation", "sessions"]);
   assert.equal(typeof exports.__test?.bodyElementOf, "function");
   return exports.__test;
 }
@@ -125,6 +126,6 @@ test("0.3.0-rc.2 的 ReasoningRow 展开结构上两种选择器都能找到 thi
 
 test("manifest 声明 0.4.0-rc.2 兼容线", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "0.2.5");
+  assert.equal(pkg.version, "0.1.0");
   assert.equal(pkg.engines.dsh, "^0.4.0-rc.2");
 });
