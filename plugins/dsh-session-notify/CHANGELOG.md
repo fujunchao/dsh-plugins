@@ -2,6 +2,21 @@
 
 本文件记录 dsh-session-notify 的版本变更。
 
+## 0.1.7 · 2026-12-30
+
+修复点击通知回跳 DSH 时弹出一个黑色命令行/终端窗口。
+
+### 根因
+
+- 点击 `dsh-session-notify://` 协议时，注册表里的处理器命令是 `powershell.exe ... -WindowStyle Hidden -File notify-click.ps1`。
+- `powershell.exe` 是控制台子系统程序；Windows 11 默认终端是 Windows Terminal，ShellExecute 启动它时会先建一个可见的终端窗口，`-WindowStyle Hidden` 在窗口创建后才生效，来不及隐藏（实测点击后约 0.55 秒出现 `WindowsTerminal` 窗口）。
+
+### 修复
+
+- 协议处理器改为 `wscript.exe //B //NoLogo "lib/notify-click.vbs" "%1"`。`wscript.exe` 是 GUI 子系统程序，不创建控制台窗口。
+- 新脚本 `lib/notify-click.vbs` 直接完成原 PowerShell 脚本的工作：解析并校验 `session`、写 `~/.dsh/session-notify-pending.json`（UTC 毫秒时间戳）、执行 `explorer.exe dsh://open` 还原并置前 DSH 窗口。移除 `lib/notify-click.ps1`。
+- 新增 `test/click-handler.test.mjs`（仅 Windows）用 `cscript.exe` 验证 pending 文件写入、非法会话清理；打包契约断言注册命令走 `wscript.exe` 且不再引用 `.ps1`。
+
 ## 0.1.6 · 2026-12-30
 
 适配 DSH 0.4.0-rc.2。

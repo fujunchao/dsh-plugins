@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-notify",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "type": "module",
   "description": "Windows 11 toast notifications when a DSH session finishes, asks you a question, or fails — click to jump back to that session",
   "keywords": [
@@ -49,7 +49,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "check": "node --check lib/client.js && node --input-type=module --check < lib/index.js",
+    "check": "node --check lib/client.js && node --check lib/notify-core.js && node --input-type=module --check < lib/index.js",
     "test": "npm run check && node --test"
   },
   "dependencies": {

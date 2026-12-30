@@ -123,13 +123,19 @@ test('browser notification fallback stays interactive', () => {
 // toast，点击后通过协议写待跳转会话并拉起窗口，渲染进程再消费它切会话。
 test('host toast carries a protocol launch and the click handoff is wired end to end', () => {
   const hostToastScript = read('lib/toast.ps1')
-  const clickScript = read('lib/notify-click.ps1')
+  const clickScript = read('lib/notify-click.vbs')
   assert.match(hostToastScript, /activationType="protocol"/u)
   assert.match(hostToastScript, /launch="\$launch"/u)
   assert.match(hostToastScript, /ToastNotificationManager/u)
   assert.match(clickScript, /session-notify-pending\.json/u)
   assert.match(clickScript, /explorer\.exe/u)
   assert.match(clickScript, /dsh:\/\/open/u)
+  // 协议处理器必须由 GUI 子系统的 wscript.exe 运行；用 powershell.exe 时 Windows 11 会先
+  // 弹出一个可见的 Windows Terminal 窗口（-WindowStyle Hidden 来不及生效）。
+  assert.match(hostSource, /wscript\.exe \/\/B \/\/NoLogo/u)
+  assert.match(hostSource, /notify-click\.vbs/u)
+  assert.doesNotMatch(hostSource, /notify-click\.ps1/u)
+  assert.equal(fs.existsSync(path.join(packageDirectory, 'lib', 'notify-click.ps1')), false)
   assert.match(hostSource, /registerClickProtocol/u)
   assert.match(hostSource, /route === '\/toast'/u)
   assert.match(hostSource, /route === '\/pending'/u)

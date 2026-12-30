@@ -83,7 +83,7 @@ DSH 插件页 → **发现** → **添加索引源** → 粘贴索引地址 `htt
 │ GET  /pending → 读并删除待跳转会话                    │
 └──────────────────────────────────────────────────────┘
          ↓ 用户点击 toast（弹窗或通知中心都走协议）
-┌─ 协议处理（lib/notify-click.ps1） ────────────────────┐
+┌─ 协议处理（lib/notify-click.vbs，wscript 无窗口） ─────┐
 │ 写 ~/.dsh/session-notify-pending.json                 │
 │ explorer.exe dsh://open → 还原并置前 DSH 窗口          │
 └──────────────────────────────────────────────────────┘
@@ -95,11 +95,11 @@ DSH 插件页 → **发现** → **添加索引源** → 粘贴索引地址 `htt
 
 `window.Notification` 能弹真 toast，但在当前 DSH 桌面环境（Electron 44.11.5 / Win11）里，真实点击 toast 正文或通知中心里的条目**不会**把 `onclick` 送回渲染进程；toast 也没有携带 `launch` 参数，系统激活时没有可用于回跳的入口。旧实现依赖 `onclick` 先切会话再 `POST /raise`，于是用户点完通知，窗口和会话都不动。
 
-现在的做法：宿主半用 WinRT 生成 toast XML，给根节点带上 `launch="dsh-session-notify://click?session=<id>"` 和 `activationType="protocol"`。用户点击后，Windows 调用我们注册的协议脚本；脚本先把目标会话写进 `~/.dsh/session-notify-pending.json`，再用 `explorer.exe dsh://open` 触发 DSH 自己的协议把窗口还原置前。渲染进程在窗口重新聚焦时（以及通知发出后 10 分钟内的定时轮询中）读取并消费待跳转会话，调用 `uiWorkspace.openSession(sessionId)`。
+现在的做法：宿主半用 WinRT 生成 toast XML，给根节点带上 `launch="dsh-session-notify://click?session=<id>"` 和 `activationType="protocol"`。用户点击后，Windows 用 GUI 子系统的 `wscript.exe` 运行注册的 `notify-click.vbs`；脚本先把目标会话写进 `~/.dsh/session-notify-pending.json`，再用 `explorer.exe dsh://open` 触发 DSH 自己的协议把窗口还原置前。渲染进程在窗口重新聚焦时（以及通知发出后 10 分钟内的定时轮询中）读取并消费待跳转会话，调用 `uiWorkspace.openSession(sessionId)`。
 
 > 直接 `spawn` DSH 的 exe 是不行的：宿主进程带着 `ELECTRON_RUN_AS_NODE=1`，子进程会继承它，被启动的「应用」实际跑成纯 Node 并立刻退出。走 `explorer.exe` 绕开了这个继承。
 
-> 点击协议注册在 `HKCU\Software\Classes\dsh-session-notify`，只写当前用户，不需要管理员权限；插件卸载/停用时会移除自己的注册。显示 toast 与协议处理依赖 Windows 自带的 `powershell.exe`，不需要额外安装依赖。
+> 点击协议注册在 `HKCU\Software\Classes\dsh-session-notify`，只写当前用户，不需要管理员权限；插件卸载/停用时会移除自己的注册。显示 toast 依赖 Windows 自带的 `powershell.exe`，点击协议依赖 Windows 自带的 `wscript.exe`（Windows Script Host），不需要额外安装依赖。
 
 ### 几条踩过的硬约束（都不是文档里能查到的）
 
@@ -108,6 +108,8 @@ DSH 插件页 → **发现** → **添加索引源** → 粘贴索引地址 `htt
 **2. `requireInteraction: true` 只在浏览器通知回退路径里保留。** 主路径的宿主 toast 显式使用 `scenario="reminder"`，效果同样是留在屏幕上直到被点掉。真正的点击回跳不依赖 Web Notification 的 `onclick`。
 
 **3. 默认 Web Notification 的正文点击不会可靠回传 `onclick`。** Electron/Windows 下，点击 toast 正文或通知中心条目时，没有 `launch` 参数的 toast 激活不到渲染进程里的 `Notification` 对象；必须由宿主半生成带 `launch` 的自定义 toast，点击才有一个稳定的协议入口。
+
+**4. 协议处理器不能用控制台子系统程序。** 把 `powershell.exe` 或 `cmd.exe` 直接写进协议注册表，Windows 11 会先由默认终端（Windows Terminal）为它建一个可见的黑色终端窗口；加 `-WindowStyle Hidden` 也来不及，因为在脚本启动前窗口已经出现。协议入口必须是 GUI 子系统的无窗口宿主 —— 这里用 `wscript.exe` 运行 VBS。
 
 ### 为什么要问宿主半「为什么结束」
 
@@ -120,6 +122,7 @@ DSH 插件页 → **发现** → **添加索引源** → 粘贴索引地址 `htt
 - **仅 Windows 桌面版**：主路径依赖 Windows toast 与 `HKCU` 协议注册；协议注册失败时会退回 Web Notification，但回退路径的点击回跳能力受 Electron 限制。
 - **通知里没有「回复 / 稍后」按钮** —— v1 只做一个动作：点进来。
 - **通知会留在屏幕上直到被点掉** —— 这是 `requireInteraction` 的代价，也是点击能生效的前提（见上一节）。
+- **点击回跳依赖 Windows Script Host** —— 协议处理器由 `wscript.exe` 运行；系统策略禁用 WSH 时点击不会回跳（toast 本身仍可弹出）。
 - **不检测勿扰（DND）模式** —— 那需要 FFI 调 `SHQueryUserNotificationState`。系统自己在勿扰时会静音 toast。
 - **子代理与后台任务不单独通知**。
 
@@ -137,9 +140,12 @@ npm test        # 语法检查 + 打包契约测试（零依赖，不需要安�
 dsh-session-notify/
 ├── package.json        # dsh.bundle.patch + dsh.client 声明
 ├── cordis.patch.yml    # 往 profile 插一行，行配置即 Config 默认值
-├── lib/index.js        # 宿主半：/raise /text /health + Config schema
+├── lib/index.js        # 宿主半：/toast /pending /raise /text /health + Config schema
 ├── lib/client.js       # 浏览器半：观察、通知、点击、设置卡片
+├── lib/toast.ps1       # PowerShell + WinRT 发带 launch 的 toast
+├── lib/notify-click.vbs # wscript 无窗口协议处理器：写 pending + 拉起 DSH
 ├── test/packaging.test.mjs  # 打包契约：patch 行 ↔ Config、locale、图标、tag 长度
+├── test/click-handler.test.mjs # 协议处理器行为回归（仅 Windows）
 ├── locale/{zh,en}.json # 插件页的标题与描述
 ├── icon.svg            # 插件图标
 ├── CHANGELOG.md

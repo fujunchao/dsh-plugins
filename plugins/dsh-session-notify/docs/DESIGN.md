@@ -208,3 +208,35 @@ dsh-session-notify/
 - `npm test`：新增宿主核心纯函数测试与客户端 VM 运行时测试——完成的轮次走 `/toast`、不重复创建 Web Notification、聚焦后消费 `/pending` 并调用 `openSession`；宿主 toast 不可用时回退浏览器通知，且点击仍回跳。
 - 真机端到端：设置页「发一条测试通知」→ 检查 toast XML 的 `launch` 含当前会话 id → 真实点击 toast 正文 → 协议脚本写入 pending → DSH 窗口置前 → 渲染进程消费 pending 并把主视图切回目标会话（从插件设置页回到对话）。另用协议 URI 手动指定另一个会话，确认主视图切到该会话。
 - 点击通知中心条目的路径由系统 `launch` 协议激活统一处理；弹窗正文点击已实测。
+
+## 15. 2026-12-30 点击回跳不再弹出黑色终端窗口（v0.1.7）
+
+### 15.1 复现与根因
+
+0.1.5 的点击协议注册为 `powershell.exe ... -WindowStyle Hidden -File notify-click.ps1`。用户点击 toast 回跳 DSH 时，屏幕上会冒出一个黑色终端窗口。
+
+本机探针（Windows 11 26100 / 默认终端 = Windows Terminal）：触发 `dsh-session-notify://click?...` 后，在 +553ms 出现新的可见顶层窗口 `WindowsTerminal|CASCADIA_HOSTING_WINDOW_CLASS|Terminal`，+761ms 出现 `powershell|PseudoConsoleWindow`。新窗口与 DSH 无关，是协议处理器进程的终端宿主。
+
+原因是 `powershell.exe`（以及 `cmd.exe`）属于 **控制台子系统** 程序；通过 ShellExecute 启动时，Windows 先按当前默认终端（Windows Terminal）创建可见终端窗口，`-WindowStyle Hidden` 是 PowerShell 启动后才执行的，无法阻止窗口出现。`wscript.exe` 是 **GUI 子系统** 程序（PE subsystem = 2），不会创建控制台窗口。
+
+### 15.2 修复方案
+
+1. 协议命令改为 `wscript.exe //B //NoLogo "<插件目录>\lib\notify-click.vbs" "%1"`。
+2. 新增 `lib/notify-click.vbs`，用 VBScript 直接复刻原 `notify-click.ps1` 的职责：解析并校验 `session`（`^[A-Za-z0-9._:-]{1,128}$`，URL 解码）、写 `~/.dsh/session-notify-pending.json`（UTC 毫秒时间戳，与 `consumePendingSession` 的 TTL 对齐）、执行 `explorer.exe dsh://open` 还原并置前 DSH 窗口。删除 `lib/notify-click.ps1`。
+3. 保留 PowerShell 只用于 `toast.ps1` 显示 toast（由 Node 以 `windowsHide` 启动，不产生窗口）。
+
+### 15.3 方案取舍
+
+| 方案 | 结论 |
+|---|---|
+| `powershell.exe -WindowStyle Hidden`（原方案） | 否：终端窗口先于 PowerShell 出现，实测可见。 |
+| `conhost.exe --headless powershell.exe ...` | 可用（实测无窗口），但 `--headless` 是未公开开关，不采用。 |
+| `wscript.exe` 薄包装 PowerShell | 可用（实测无窗口），但多一层进程、点击回跳慢约 0.5 秒。 |
+| `wscript.exe` 直接运行 VBS（采用） | VBS 自身完成写 pending + 拉起 DSH，无窗口、无额外进程、点击立即生效。 |
+| 编译一个 WinExe 启动器 | 最不依赖脚本宿主，但要往仓库/发布物加二进制或构建链，过重。 |
+
+### 15.4 回归验证
+
+- `test/click-handler.test.mjs`（仅 Windows）：用 `cscript.exe` 执行 `notify-click.vbs`，断言合法 URI 写出正确的 `sessionId` 与当前 UTC 毫秒 `at`；带引号的注入 URI 被拒并清理 pending；无 `session` 的汇总通知不留下 pending。测试通过 `DSH_SESSION_NOTIFY_TEST_NO_OPEN=1` 关闭 explorer 激活，避免干扰桌面。
+- `test/packaging.test.mjs`：断言宿主半注册命令使用 `wscript.exe //B //NoLogo` + `notify-click.vbs`，不再引用 `notify-click.ps1`。
+- 真机探针：把本机注册表命令切到新 VBS 后触发协议 URI，4 秒内无任何新的可见顶层窗口（WindowsTerminal / conhost / powershell 均无），pending 内容正确，前台切回 DSH。

@@ -36,9 +36,15 @@ const CLICK_REGISTRY_KEY = 'HKCU\\Software\\Classes\\dsh-session-notify'
 /** 宿主半调用 PowerShell 显示 toast 的超时。 */
 const TOAST_TIMEOUT_MS = 8_000
 
-/** 与宿主半同目录的两个 PowerShell 辅助脚本。 */
+/**
+ * 与宿主半同目录的两个辅助脚本：
+ * - toast.ps1：PowerShell + WinRT 显示 toast（由 Node 用隐藏窗口启动）。
+ * - notify-click.vbs：点击协议处理器。必须由 GUI 子系统的 wscript.exe 运行 ——
+ *   用 powershell.exe 时 Windows 11 会先由默认终端（Windows Terminal）建一个
+ *   可见的黑色终端窗口，`-WindowStyle Hidden` 来不及生效。
+ */
 const TOAST_SCRIPT = fileURLToPath(new URL('./toast.ps1', import.meta.url))
-const CLICK_SCRIPT = fileURLToPath(new URL('./notify-click.ps1', import.meta.url))
+const CLICK_SCRIPT = fileURLToPath(new URL('./notify-click.vbs', import.meta.url))
 
 /** 每次生成唯一 payload 文件的后缀。 */
 let toastSequence = 0
@@ -62,7 +68,8 @@ function desktopAumid() {
 function registerClickProtocol() {
   if (process.platform !== 'win32') return false
   if (!existsSync(CLICK_SCRIPT)) return false
-  const command = `powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${CLICK_SCRIPT}" "%1"`
+  // wscript.exe 是 GUI 子系统程序，不会创建控制台窗口；VBS 内部再写 pending 并拉起 DSH。
+  const command = `wscript.exe //B //NoLogo "${CLICK_SCRIPT}" "%1"`
   const add = (args) => spawnSync('reg.exe', args, { windowsHide: true, stdio: 'ignore' }).status === 0
   return add(['add', CLICK_REGISTRY_KEY, '/ve', '/d', `URL:${CLICK_PROTOCOL}`, '/f'])
     && add(['add', CLICK_REGISTRY_KEY, '/v', 'URL Protocol', '/d', '', '/f'])
