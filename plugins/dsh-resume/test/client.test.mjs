@@ -239,8 +239,8 @@ test('the chat row node keeps the 0.3.0-rc.2 ChatConversationViewNode shape', ()
   assert.equal(node.data.turn, 3)
 })
 
-test('manifest declares the 0.4.0-rc.1 compatibility line', () => {
+test('manifest declares the 0.4.0-rc.2 compatibility line', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(pkg.version, '0.1.5')
-  assert.equal(pkg.engines.dsh, '^0.4.0-rc.1')
+  assert.equal(pkg.version, '0.1.6')
+  assert.equal(pkg.engines.dsh, '^0.4.0-rc.2')
 })

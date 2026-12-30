@@ -118,7 +118,8 @@ bundle 的 `cordis.patch.yml` 只写中性默认（`provider` 与四个 `*ApiKey
 ## 兼容性
 
 DSH `0.4.0-rc.1` 起客户端关联服务键使用冒号分隔：本包 `inject` 已由 `remote.credentials` 迁移为
-`remote:credentials`（属性访问仍是 `ctx.remote.credentials`）。`engines.dsh` 为 `^0.4.0-rc.1`。
+`remote:credentials`（属性访问仍是 `ctx.remote.credentials`）。`v0.3.9` 起 `engines.dsh` 为 `^0.4.0-rc.2`；
+rc.2 未改动本包使用的 API，无源码改动。
 
 ## 开发
 

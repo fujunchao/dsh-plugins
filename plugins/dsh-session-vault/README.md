@@ -2,7 +2,7 @@
 
 [中文](README.md) · [English](README.en.md)
 
-一个面向 **DeepSeek Harness（DSH）`^0.4.0-rc.1`** 的开源会话管理插件。它把活动会话、归档会话和回收站集中到一个设置页中，提供可恢复的删除流程，同时不注册模型工具、不修改 Router preset，也不注入网页 DOM。
+一个面向 **DeepSeek Harness（DSH）`^0.4.0-rc.2`** 的开源会话管理插件。它把活动会话、归档会话和回收站集中到一个设置页中，提供可恢复的删除流程，同时不注册模型工具、不修改 Router preset，也不注入网页 DOM。
 
 > **默认语言：中文**　[切换到 English](README.en.md)
 
@@ -76,7 +76,7 @@
 
 | 项目 | 要求 |
 | --- | --- |
-| DSH | `^0.4.0-rc.1`（见 `package.json` 的 `engines.dsh`） |
+| DSH | `^0.4.0-rc.2`（见 `package.json` 的 `engines.dsh`） |
 | Node.js | `22.19+` 或 `24+` |
 | Profile | `web` |
 | 存储后端 | DSH Web 默认的 JSON storage/domain 组合 |
@@ -85,6 +85,8 @@
 归档与取消归档使用 `workspaceRegistry.archiveSession()` / `unarchiveSession()` 公共 API；内存会话释放兼容 0.2.x 的 `announcing` 与 0.3.0 的 `announcement` 公告状态。使用非标准会话持久化后端时，如果后端无法定位独立会话目录，插件会拒绝移动操作，而不是猜测或删除未知文件。
 
 DSH `0.4.0-rc.1` 适配：`Workspace.path` 移除后本插件只使用 `workspaceRegistry.list()` 的 `id` / `title` / `sessionIds` 与 `Workspace.detachSession()`、`archivedSessionIds`、`archiveSession()`、`unarchiveSession()`，均已核对仍在；`sessions.liveEntryFor()` / `entry.detach()` 与 `session_projcache` 表的内部形状在 rc.1 同构，`lib/` 已用 rc.1 依赖重建并通过 typecheck / 单测 / smoke / 集成测试。
+
+DSH `0.4.0-rc.2`：`engines.dsh` 升为 `^0.4.0-rc.2`，本地 DSH 依赖同步到 rc.2；rc.2 未改动本插件使用的宿主 API（`Workspace` / `workspaceRegistry` / `sessions.liveEntryFor` / `session_projcache` 均同构），`lib/` 已用 rc.2 依赖重建并通过 typecheck / 单测 / smoke / 集成测试，无源码改动。
 
 ## 安装
 

@@ -359,10 +359,10 @@ test("locale dictionaries stay key-compatible", () => {
   const enKeys = Object.keys(api.en).sort();
   assert.deepEqual(enKeys, zhKeys);
 });
-test("manifest declares the 0.4.0-rc.1 compatibility line", () => {
+test("manifest declares the 0.4.0-rc.2 compatibility line", () => {
   const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "0.1.5");
-  assert.equal(pkg.engines.dsh, "^0.4.0-rc.1");
+  assert.equal(pkg.version, "0.1.6");
+  assert.equal(pkg.engines.dsh, "^0.4.0-rc.2");
 });
 test("manifest declares the rc.1 input-trigger service package", () => {
   const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));

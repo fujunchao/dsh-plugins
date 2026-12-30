@@ -1,3 +1,10 @@
+## 0.3.9 - 2026-12-30
+
+- 适配 DSH 0.4.0-rc.2：`engines.dsh` 改为 `^0.4.0-rc.2`；本地 DSH 依赖
+  （`dsh-web` / `dsh-llm` / `dsh-settings` / `dsh-credentials` / `dsh-launch-environment`）
+  升级到 `0.4.0-rc.2`，`@deepseek-ai/schemastery` 保持 `~3.21.0`，重新生成 lockfile。
+- 本次仅刷新兼容声明与依赖，复核 rc.2 变更面后无源码改动。
+
 ## 0.3.8 - 2026-12-27
 
 - 适配 DSH 0.4.0-rc.1：`engines.dsh` 改为 `^0.4.0-rc.1`；本地 DSH 依赖

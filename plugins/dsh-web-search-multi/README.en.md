@@ -120,7 +120,8 @@ Starting with `v0.1.2`, the package ships both the Host settings namespace and a
 ## Compatibility
 
 DSH `0.4.0-rc.1` uses colon-separated associated service keys: this package's `inject` now lists `remote:credentials`
-instead of `remote.credentials` (property access remains `ctx.remote.credentials`). `engines.dsh` is `^0.4.0-rc.1`.
+instead of `remote.credentials` (property access remains `ctx.remote.credentials`). Since `v0.3.9`, `engines.dsh` is
+`^0.4.0-rc.2`; rc.2 changes no API used by this package and needs no source changes.
 
 ## License
 

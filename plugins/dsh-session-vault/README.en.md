@@ -2,7 +2,7 @@
 
 [中文](README.md) · [English](README.en.md)
 
-An open-source session-management plugin for **DeepSeek Harness (DSH) `^0.4.0-rc.1`**. It brings active sessions, archived sessions, and a recoverable trash area into one settings page without registering model tools, changing Router presets, or injecting into the page DOM.
+An open-source session-management plugin for **DeepSeek Harness (DSH) `^0.4.0-rc.2`**. It brings active sessions, archived sessions, and a recoverable trash area into one settings page without registering model tools, changing Router presets, or injecting into the page DOM.
 
 > **Default language: Chinese**　[切换到中文](README.md)
 
@@ -76,7 +76,7 @@ Live sessions are also retained: absence from disk alone does not prove that a s
 
 | Component | Requirement |
 | --- | --- |
-| DSH | `^0.4.0-rc.1` (see `engines.dsh` in `package.json`) |
+| DSH | `^0.4.0-rc.2` (see `engines.dsh` in `package.json`) |
 | Node.js | `22.19+` or `24+` |
 | Profile | `web` |
 | Storage | DSH Web's default JSON storage/domain composition |
@@ -85,6 +85,8 @@ Live sessions are also retained: absence from disk alone does not prove that a s
 Archive and unarchive use the public `workspaceRegistry.archiveSession()` / `unarchiveSession()` API; live-session eviction understands both the 0.2.x `announcing` flag and the 0.3.0 `announcement` state. With a custom persistence backend that cannot locate an independent session directory, the plugin rejects the operation instead of guessing a path or deleting unknown files.
 
 DSH `0.4.0-rc.1` compatibility: after `Workspace.path` was removed this plugin only uses `workspaceRegistry.list()` fields `id` / `title` / `sessionIds`, plus `Workspace.detachSession()`, `archivedSessionIds`, `archiveSession()`, and `unarchiveSession()`, all of which remain. The `sessions.liveEntryFor()` / `entry.detach()` private seam and the `session_projcache` table keep the same shape in rc.1; `lib/` was rebuilt against rc.1 dependencies and passes typecheck, unit tests, smoke, and integration tests.
+
+DSH `0.4.0-rc.2`: `engines.dsh` is raised to `^0.4.0-rc.2` and the local DSH dependencies move to rc.2; rc.2 changes none of the host APIs used here (`Workspace` / `workspaceRegistry` / `sessions.liveEntryFor` / `session_projcache` keep the same shape), and `lib/` was rebuilt against rc.2 dependencies and passes typecheck, unit tests, smoke, and integration tests without source changes.
 
 ## Installation
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.9 (2026-12-30)
+
+适配 DSH 0.4.0-rc.2。
+
+- `engines.dsh` 由 `^0.4.0-rc.1` 改为 `^0.4.0-rc.2`；本地 DSH 依赖（`dsh-tools` / `dsh-credentials` /
+  `dsh-launch-environment`）升级到 `0.4.0-rc.2`，`@deepseek-ai/schemastery` 保持 `~3.21.0`，重新生成 lockfile。
+- 复核 rc.2 变更面（turn-tail 分支可用性、布局/CSS 变量、POSIX 新文本文件权限），本插件不触达，无源码改动。
+
 ## 0.1.8 (2026-12-27)
 
 适配 DSH 0.4.0-rc.1。

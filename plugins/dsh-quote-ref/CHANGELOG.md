@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-30
+
+### Changed
+
+- Refresh the DSH compatibility declaration to `engines.dsh: ^0.4.0-rc.2`; DSH 0.4.0-rc.2 changes no surface used by this plugin, so the code is unchanged.
+
 ## [0.1.0] - 2026-11-03
 
 ### Added

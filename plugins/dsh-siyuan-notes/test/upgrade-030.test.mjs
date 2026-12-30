@@ -110,8 +110,8 @@ test("0.3.0: 渲染内嵌会话时 retain 带 conversation 子要素", () => {
   );
 });
 
-test("0.4.0: package.json 声明 ^0.4.0-rc.1 且版本升到 0.2.4", () => {
+test("0.4.0-rc.2: package.json 声明 ^0.4.0-rc.2 且版本升到 0.2.5", () => {
   const manifest = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(manifest.engines.dsh, "^0.4.0-rc.1");
-  assert.equal(manifest.version, "0.2.4");
+  assert.equal(manifest.engines.dsh, "^0.4.0-rc.2");
+  assert.equal(manifest.version, "0.2.5");
 });
