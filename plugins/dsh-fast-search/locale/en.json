@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Fast File Search",
+    "description": "The find_files model tool: find files by glob, modification time and content pattern in large trees; skips node_modules by default and returns partial results at its time budget."
+  }
+}

@@ -35,6 +35,7 @@
 | `dsh-siyuan-notes` | 在侧边栏浏览、搜索并块级编辑思源笔记，保存前自动备份 | 工具与数据 |
 | `dsh-image-gen` | 图片生成与改图工具（OpenAI Images 兼容端点） | 工具与数据 |
 | `dsh-web-search-multi` | 多通道网页搜索与抓取 | 工具与数据 |
+| `dsh-fast-search` | 快速文件检索（`find_files` 工具）：按 glob、修改时间与内容模式秒级找文件，默认跳过 node_modules 等目录 | 工具与数据 |
 | `dsh-research-team` | 深度研究专家团：主理人 + 6 专家 5 阶段编排，产出带引用的研究报告 | 工作流 |
 
 ## 仓库结构
@@ -73,7 +74,7 @@ npm run verify:install -- dsh-resume   # 真实 pnpm 安装一次索引里的 gi
 
 每个插件有两份副本：`link:` 装进 profile 的**工作副本**（代码与版本的家），和入库的**发布快照** `plugins/<name>`（README/locale/图标/打包字段的家）。约定与所有权见 [PACKAGING.md](PACKAGING.md) 第 6 节。
 
-**唯一的发布口就是这个仓库。** `dsh-quote-ref`、`dsh-image-gen`、`dsh-research-team`、`dsh-session-vault`、`dsh-thinking-scroll`、`dsh-web-search-multi` 的独立仓库已归档：只读，`git push` 返回 403，它们只作历史存档，不再接收提交。本机 13 个工作副本是**纯目录**（没有 `.git`）；在它们里面 `git init` / `git push` 只会造出第二条血缘，发布内容永远以 `plugins/<name>` 为准。
+**唯一的发布口就是这个仓库。** `dsh-quote-ref`、`dsh-image-gen`、`dsh-research-team`、`dsh-session-vault`、`dsh-thinking-scroll`、`dsh-web-search-multi` 的独立仓库已归档：只读，`git push` 返回 403，它们只作历史存档，不再接收提交。本机 14 个工作副本是**纯目录**（没有 `.git`）；在它们里面 `git init` / `git push` 只会造出第二条血缘，发布内容永远以 `plugins/<name>` 为准。
 
 1. 在**工作副本**里改代码，并按需抬 `version`。
 2. `npm run sync:snapshot` 把代码与版本写进快照（脱敏由 `market.sources.local.json` 里的表负责）。

@@ -1,0 +1,54 @@
+{
+  "name": "dsh-fast-search",
+  "version": "0.1.0",
+  "description": "快速文件检索（模型工具）：按 glob、修改时间与内容模式在大型目录树里秒级找文件，默认跳过 node_modules 等目录。",
+  "keywords": [
+    "dsh",
+    "deepseek-runtime",
+    "plugin",
+    "search",
+    "ripgrep",
+    "files",
+    "mtime"
+  ],
+  "homepage": "https://github.com/fujunchao/dsh-plugins/tree/main/plugins/dsh-fast-search",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fujunchao/dsh-plugins.git",
+    "directory": "plugins/dsh-fast-search"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=20",
+    "dsh": "^0.4.0-rc.2"
+  },
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "default": "./lib/index.js"
+    },
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "docs",
+    "locale",
+    "icon.svg",
+    "cordis.patch.yml"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "market": {
+      "category": "tools",
+      "order": 30
+    }
+  }
+}

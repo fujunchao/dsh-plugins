@@ -1,0 +1,15 @@
+# dsh-fast-search bundle patch
+#
+# 往 profile 插件名册里插一行（宿主半：find_files 工具 + 一段模型指引）。
+#
+# 配置键与 lib/config.js 的 DEFAULTS 一致：
+#   maxResults     一次最多返回多少个文件 / 命中行（1–500，默认 100）
+#   timeoutMs      单次检索的时间预算（1000–120000 毫秒，默认 20000）
+#   defaultExcludes 默认排除的目录/文件名列表（不写 = 内置清单）
+#   rgPath         显式指定 rg 可执行文件（不写 = 自动找 DSH 自带的；找不到退回纯 Node 遍历）
+- insert:
+    - id: fast-search
+      name: 'dsh-fast-search'
+      config:
+        maxResults: 100
+        timeoutMs: 20000
