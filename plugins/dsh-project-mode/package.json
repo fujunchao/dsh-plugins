@@ -1,0 +1,67 @@
+{
+  "name": "dsh-project-mode",
+  "version": "0.1.0",
+  "description": "项目模式：为每个项目（工作区）指定新建会话默认使用的 Agent 预设，未配置的项目跟随全局默认。",
+  "keywords": [
+    "dsh",
+    "deepseek-runtime",
+    "plugin",
+    "agent-preset",
+    "project",
+    "workspace",
+    "mode"
+  ],
+  "homepage": "https://github.com/fujunchao/dsh-plugins/tree/main/plugins/dsh-project-mode",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fujunchao/dsh-plugins.git",
+    "directory": "plugins/dsh-project-mode"
+  },
+  "bugs": {
+    "url": "https://github.com/fujunchao/dsh-plugins/issues"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=20",
+    "dsh": "^0.4.0-rc.2"
+  },
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "default": "./lib/client.js"
+    },
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "docs",
+    "locale",
+    "icon.svg",
+    "cordis.patch.yml"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "market": {
+      "category": "workflow",
+      "order": 20
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
+      ]
+    }
+  }
+}

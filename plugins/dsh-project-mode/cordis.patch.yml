@@ -1,0 +1,11 @@
+# dsh-project-mode bundle patch
+#
+# 往 profile 插件名册里插一行（宿主半 + 前端配置页）。
+#
+# 本插件不导出 Config：全部配置放在 ~/.dsh/project-mode.json，由插件页
+# 「项目模式」配置页读写，避免 loader 配置与插件状态两套真源。
+# 行 id 是 project-mode；客户端 plugins.row.config 的键是
+# dsh-project-mode#project-mode，plugins.item 的 id 是 project-mode。
+- insert:
+    - id: project-mode
+      name: 'dsh-project-mode'

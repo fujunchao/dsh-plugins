@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Project Mode",
+    "description": "Pick the Agent preset (Standard, Chat, PTC, ...) that new sessions in a given project start with. Unconfigured projects follow the global default; manual switching still wins."
+  }
+}
