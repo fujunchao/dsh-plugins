@@ -107,9 +107,15 @@ test("端到端：新过滤参数（minSize/pathPattern/useDefaultExcludes/paths
   assert.ok(!sized.includes(rel("src", "small.ts")), sized);
   assert.ok(!sized.includes(rel("node_modules", "pkg", "a.ts")), sized);
 
-  const multi = await tools.get("find_files").execute({ paths: [other], include: ["*.ts", "*.md"], modifiedAfter: "2026-12-28" }, exec);
+  const multi = await tools.get("find_files").execute({ path: ".", paths: [other], include: ["*.ts", "*.md"], modifiedAfter: "2026-12-28" }, exec);
   assert.ok(multi.includes(path.join(other, "extra", "d.ts")), multi);
+  assert.ok(multi.includes(rel("docs", "c.md")), multi);
   assert.ok(multi.includes("Search roots: "), multi);
+
+  // 只给 paths 时不额外带上 cwd
+  const onlyOther = await tools.get("find_files").execute({ paths: [other], include: ["*.ts"], modifiedAfter: "2026-12-28" }, exec);
+  assert.ok(onlyOther.includes("Search root: " + other), onlyOther);
+  assert.ok(!onlyOther.includes(rel("src", "big.ts")), onlyOther);
 });
 
 test("workingDirectory 服务优先于会话头里的 cwd", async () => {

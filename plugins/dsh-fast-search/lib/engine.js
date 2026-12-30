@@ -90,6 +90,33 @@ function makeCandidate(roots, absolute) {
 }
 
 /**
+ * 绝对路径的去重键（Windows 大小写不敏感）。
+ * @param {string} absolute 绝对路径。
+ * @returns {string} 去重键。
+ */
+function pathKey(absolute) {
+  const normalized = path.resolve(absolute);
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+/**
+ * 多个搜索根可能互相重叠（父目录 + 子目录、重复的目录）：按绝对路径去重，保留先出现的。
+ * @param {{abs: string}[]} candidates 候选列表。
+ * @returns {{abs: string}[]} 去重后的候选。
+ */
+function dedupeCandidates(candidates) {
+  const seen = new Set();
+  const out = [];
+  for (const candidate of candidates) {
+    const key = pathKey(candidate.abs);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(candidate);
+  }
+  return out;
+}
+
+/**
  * 并发地对候选文件做 stat 并按时间/大小过滤。
  * @param {{abs: string, root: string, rel: string, posixRel: string, display: string}[]} candidates 候选。
  * @param {object} input 解析后的输入。
@@ -370,7 +397,8 @@ export async function searchFiles(input, config, options = {}) {
     candidates = await walkAll();
   }
 
-  // ── 2. pathPattern 正则（不 stat） ────────────────────────────────────────
+  // ── 2. 去重 + pathPattern 正则（不 stat） ─────────────────────────────────
+  candidates = dedupeCandidates(candidates);
   if (input.pathPattern !== undefined) {
     const pathMatcher = new RegExp(input.pathPattern, input.ignoreCase ? "i" : "");
     candidates = candidates.filter((candidate) => pathMatcher.test(candidate.posixRel));
@@ -397,6 +425,7 @@ export async function searchFiles(input, config, options = {}) {
     literal: input.literal,
     ignoreCase: input.ignoreCase,
     maxResults: input.maxResults,
+    maxResultsLimit: config.maxResults,
     timeoutMs: input.timeoutMs,
     maxLineChars: config.maxLineChars,
     backend,

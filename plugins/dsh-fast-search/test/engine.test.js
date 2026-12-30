@@ -135,7 +135,7 @@ test("useDefaultExcludes=false 时可搜进 node_modules；显式 exclude 仍生
 
 test("paths：多个搜索根合并、展示绝对路径", async () => {
   const other = makeTree({ "other/x.md": { content: "不好用", mtime: t(29, 12) } });
-  const result = await runIn(TREE_ROOT, { paths: [other], include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27" });
+  const result = await runIn(TREE_ROOT, { path: ".", paths: [other], include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27" });
   assert.deepEqual(result.roots, [TREE_ROOT, other]);
   const shown = result.files.map((file) => file.path);
   assert.ok(shown.includes(path.join(other, "other", "x.md")), JSON.stringify(shown));
@@ -144,8 +144,24 @@ test("paths：多个搜索根合并、展示绝对路径", async () => {
   const text = formatResult(result);
   assert.ok(text.includes("Search roots: "), text);
 
-  const withPattern = await runIn(TREE_ROOT, { paths: [other], include: ["*.md"], modifiedAfter: "2026-12-27", pattern: "不好用" });
+  const withPattern = await runIn(TREE_ROOT, { path: ".", paths: [other], include: ["*.md"], modifiedAfter: "2026-12-27", pattern: "不好用" });
   assert.deepEqual(withPattern.matches.map((match) => match.path), [path.join(other, "other", "x.md"), path.join(TREE_ROOT, "notes", "a.md")]);
+
+  // 只给 paths：只搜给出的根，不额外带上 cwd；单根时按相对路径展示
+  const only = await runIn(TREE_ROOT, { paths: [other], include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27" });
+  assert.deepEqual(only.roots, [other]);
+  assert.deepEqual(only.files.map((file) => file.path), [rel("other", "x.md")]);
+});
+
+test("重叠的搜索根按绝对路径去重，同一文件只出现一次", async () => {
+  const parent = makeTree({ "notes/a.md": { content: "不好用", mtime: t(28) }, "notes/b.md": { content: "不好用", mtime: t(27) } });
+  const child = path.join(parent, "notes");
+  const result = await runIn(parent, { path: ".", paths: [child, parent], include: ["*.md"], pattern: "不好用" });
+  assert.equal(result.roots.length, 2);
+  const shown = result.matches.map((match) => match.path);
+  assert.equal(new Set(shown).size, shown.length, JSON.stringify(shown));
+  assert.equal(shown.length, 2, JSON.stringify(shown));
+  assert.equal(result.eligible, 2);
 });
 
 test("formatResult：超时/中止/候选上限都写进脚注", () => {
@@ -180,6 +196,38 @@ test("formatResult：超时/中止/候选上限都写进脚注", () => {
   assert.ok(text.includes("Candidate enumeration hit the file cap"), text);
 });
 
+test("formatResult：截断脚注里的 max 是配置上限，不是本次传入值", () => {
+  const result = {
+    roots: ["D:\\work\\proj"],
+    include: [],
+    exclude: [],
+    pathPattern: undefined,
+    minSizeText: undefined,
+    maxSizeText: undefined,
+    pattern: undefined,
+    literal: false,
+    ignoreCase: false,
+    maxResults: 6,
+    maxResultsLimit: 100,
+    timeoutMs: 20_000,
+    backend: "rg",
+    candidates: 20,
+    eligible: 17,
+    files: [{ path: "a.md", mtimeMs: 0, size: 1 }],
+    matches: [],
+    matchedFileCount: 0,
+    truncated: true,
+    timedOut: false,
+    aborted: false,
+    candidateCapHit: false,
+    elapsedMs: 10,
+  };
+  const text = formatResult(result);
+  assert.ok(text.includes("Showing 1 of 17 matching files"), text);
+  assert.ok(text.includes("(max 100)"), text);
+  assert.ok(!text.includes("(max 6)"), text);
+});
+
 test("rg 后端（本机有 DSH 自带 rg 时）：结果与 Node 回退一致（含新过滤与多根）", async (tc) => {
   const rgPath = await localRgPath();
   if (rgPath === null) {
@@ -204,8 +252,15 @@ test("rg 后端（本机有 DSH 自带 rg 时）：结果与 Node 回退一致�
   assert.deepEqual(rgFiltered.files.map((file) => file.path), nodeFiltered.files.map((file) => file.path));
 
   const other = makeTree({ "other/x.md": { content: "不好用", mtime: t(29, 12) } });
-  const multiArgs = { paths: [other], include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27" };
+  const multiArgs = { path: ".", paths: [other], include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27" };
   const nodeMulti = await runIn(TREE_ROOT, multiArgs);
   const rgMulti = await runIn(TREE_ROOT, multiArgs, { rgPath });
   assert.deepEqual(rgMulti.files.map((file) => file.path), nodeMulti.files.map((file) => file.path));
+
+  // 重叠根去重：rg 与 Node 两种后端一致
+  const overlapArgs = { path: ".", paths: [path.join(TREE_ROOT, "notes"), TREE_ROOT], include: ["*.md"], modifiedAfter: "2026-12-27" };
+  const nodeOverlap = await runIn(TREE_ROOT, overlapArgs);
+  const rgOverlap = await runIn(TREE_ROOT, overlapArgs, { rgPath });
+  assert.deepEqual(rgOverlap.files.map((file) => file.path), nodeOverlap.files.map((file) => file.path));
+  assert.equal(new Set(nodeOverlap.files.map((file) => file.path)).size, nodeOverlap.files.length);
 });

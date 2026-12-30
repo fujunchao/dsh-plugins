@@ -90,8 +90,10 @@ Search root: /path/to/repo  [include=*.md, *.json; modifiedAfter=2026-12-27; exc
 1. **`minSize` / `maxSize`**：`stat` 时顺手就能比，不需要额外 I/O；支持 `"500kb"`、`"10mb"`、`"1gb"`（1024 进制，纯数字按字节）。`minSize > maxSize` 直接报错。
 2. **`pathPattern`**：对"相对搜索根、`/` 分隔"的路径做正则；在 `stat` 之前过滤（不白 stat 被排除的文件）。`ignoreCase` 同时作用于 `pattern` 与 `pathPattern`。实现上不依赖 ripgrep（rg 的 `-g` 只能 glob），在 Node 侧统一过滤，所以 rg 后端与 Node 回退行为一致。
 3. **`useDefaultExcludes`**（默认 `true`）：设 `false` 时不再套用 `config.defaultExcludes`，只保留显式 `exclude`。这样单次调用就能搜进 `node_modules`/`dist`，不用改配置。
-4. **`paths`**：一次调用可给多个搜索根（`path` 缺省仍包含会话工作目录）；结果按 mtime 合并排序，多根时展示绝对路径（相对路径在多个根之间会有歧义），单根时保持原来的相对路径。
+4. **`paths`**：一次调用可给多个搜索根。语义：只给 `paths` 时只搜这些目录；`path` + `paths` 时两者都搜；两者都不给才回落到会话工作目录。结果按 mtime 合并排序，多根时展示绝对路径（相对路径在多个根之间会有歧义），单根时保持原来的相对路径；多个根互相重叠（父目录 + 子目录）时按绝对路径去重，同一文件只出现一次。
 
-配套：工具描述与系统提示词同步更新；新增 9 个单测（大小过滤、路径正则、默认排除开关、多根、`parseSize`、`paths`、schema 新参数、rg 后端新过滤一致性等）。
+另外两处实测发现并修掉的小问题（子代理真机调用时观察到）：截断脚注里的 `(max N)` 原先打印的是**本次传入的 maxResults**（如 6），看起来像配置上限只有 6——改为打印配置上限 `maxResultsLimit`（默认 100）；`paths` 单独使用时不再自动带上 cwd（否则模型传两个目录会莫名多搜一个根，重叠时还会重复）。
+
+配套：工具描述与系统提示词同步更新；新增单测覆盖大小过滤、路径正则、默认排除开关、多根、重叠去重、`parseSize`、`paths` 语义、schema 新参数、rg 后端新过滤一致性、截断脚注上限等。
 
 **Everything 未接入**：本机 Everything 1.4.1.1032 在跑（4 个 NTFS 卷、IPC 开、HTTP 关、无 es.exe）。它擅长全盘按名称/路径/大小/修改时间秒查，但不索引内容；评估结论是"值得接，但定位为补全"。用户决定先用几天 `find_files` 看效果，暂不接——所以本版本仍无全盘索引，整盘范围会撞 20 秒预算返回部分结果。

@@ -22,7 +22,7 @@ Get-ChildItem <repo> -Recurse -File -Include *.md,*.json,*.txt |
 | **修改时间** | `modifiedAfter` / `modifiedBefore`：ISO 日期时间（`2026-12-27`、`2026-12-27T10:00:00+08:00`）或相对时间（`-20m`、`-2h`、`-7d`、`-2w`）；纯日期按本地时间当天 0 点 |
 | **大小** | `minSize` / `maxSize`：`"500kb"`、`"10mb"`、`"1gb"`（1024 进制；纯数字按字节） |
 | **路径正则** | `pathPattern`：对"相对搜索根、`/` 分隔"的路径做正则（如 `^src/.*\.ts$`、`\.test\.js$`） |
-| **多根** | `path` 一个目录 + `paths` 追加多个目录，一次调用合并结果（多根时展示绝对路径） |
+| **多根** | `paths` 一次给多个目录（或 `path` + `paths`）；只给 `paths` 时就只搜这些目录，两者都不给才用会话工作目录；重叠的根按绝对路径去重；多根时展示绝对路径 |
 | **内容模式** | `pattern`（默认正则；`literal: true` 按字面；`ignoreCase: true` 同时作用于 `pattern` 与 `pathPattern`），命中行带行号 |
 | **默认排除** | `node_modules`、`.git`、`.svn`、`.hg`、`.bzr`、`.jj`、`.sl`、`dist`、`build`、`out`、`coverage`、`.next`、`.nuxt`、`target`、`.venv`、`__pycache__`、`.cache`；单次调用可用 `useDefaultExcludes: false` 关掉（只保留显式 `exclude`） |
 | **有界** | `maxResults`（默认 100，上限由配置决定，越界钳制不报错）；整次检索有 `timeoutMs` 预算（默认 20 秒），到点返回已得的部分结果并注明，不挂死 |
@@ -35,7 +35,7 @@ Get-ChildItem <repo> -Recurse -File -Include *.md,*.json,*.txt |
 | 参数 | 类型 | 说明 |
 |---|---|---|
 | `path` | string | 要搜的目录；缺省为会话工作目录，相对路径按工作目录解析 |
-| `paths` | string[] | 追加的额外搜索根（与 `path` 合并去重；缺省 `path` 时仍包含会话工作目录）。多根时结果展示绝对路径 |
+| `paths` | string[] | 一次给多个搜索目录（与 `path` 合并去重；只给 `paths` 时只搜这些目录，两者都不给才用会话工作目录）。多根时结果展示绝对路径；重叠的根不会重复列出同一文件 |
 | `include` | string[] | 要包含的 glob，如 `["*.md", "*.json"]`；省略 = 所有文件 |
 | `exclude` | string[] | 额外排除的 glob（在默认清单之外追加） |
 | `useDefaultExcludes` | boolean | 是否应用默认排除清单（默认 `true`）；设 `false` 可搜进 `node_modules`/`dist` 等目录，此时只有显式 `exclude` 生效 |

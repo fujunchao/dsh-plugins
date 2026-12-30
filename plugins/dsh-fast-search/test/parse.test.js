@@ -42,12 +42,17 @@ test("parseArgs：path 相对会话工作目录解析，缺省即工作目录", 
   assert.throws(() => parseArgs({ path: "a.md" }, config, root, NOW), /not a directory/u);
 });
 
-test("parseArgs：paths 追加多个搜索根并去重", () => {
+test("parseArgs：paths 可单独给出，也可与 path 合并去重；两者都不给才用工作目录", () => {
   const root = makeTree({ "a.md": "x", "sub/b.md": "y", "sub2/c.md": "z" });
-  const input = parseArgs({ path: ".", paths: ["sub", "sub2", "sub"] }, normalizeConfig({}), root, NOW);
-  assert.deepEqual(input.roots, [root, path.join(root, "sub"), path.join(root, "sub2")]);
+  const combined = parseArgs({ path: ".", paths: ["sub", "sub2", "sub"] }, normalizeConfig({}), root, NOW);
+  assert.deepEqual(combined.roots, [root, path.join(root, "sub"), path.join(root, "sub2")]);
+  // 只给 paths：不再自动把 cwd 也算进去（否则会多搜一个根、重叠时重复）
   const onlyPaths = parseArgs({ paths: "sub" }, normalizeConfig({}), root, NOW);
-  assert.deepEqual(onlyPaths.roots, [root, path.join(root, "sub")]);
+  assert.deepEqual(onlyPaths.roots, [path.join(root, "sub")]);
+  const both = parseArgs({ path: "sub2", paths: ["sub"] }, normalizeConfig({}), root, NOW);
+  assert.deepEqual(both.roots, [path.join(root, "sub2"), path.join(root, "sub")]);
+  // 空数组等于没给
+  assert.deepEqual(parseArgs({ paths: [] }, normalizeConfig({}), root, NOW).roots, [root]);
   assert.throws(() => parseArgs({ paths: ["no-such"] }, normalizeConfig({}), root, NOW), /path does not exist/u);
 });
 

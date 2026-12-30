@@ -149,9 +149,13 @@ function parseRoots(rawPath, rawPaths, cwd) {
       values.push(item.trim());
     }
   };
-  // path 缺省即会话工作目录；paths 是追加的额外搜索根。
+  // 给了 path 或 paths 就只搜它们；两者都没给才回落到会话工作目录。
+  // （只给 paths 时不再自动把 cwd 也算进去——否则模型传两个目录会莫名多搜一个根，
+  // 而且与 cwd 重叠时会产生重复结果。）
   push(rawPath, "path");
-  if (rawPath === undefined || rawPath === null) values.push(".");
+  const hasPaths = rawPaths !== undefined && rawPaths !== null
+    && (Array.isArray(rawPaths) ? rawPaths.length > 0 : true);
+  if ((rawPath === undefined || rawPath === null) && !hasPaths) values.push(".");
   push(rawPaths, "paths");
 
   const roots = [];

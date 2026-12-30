@@ -85,10 +85,11 @@ export function formatResult(result) {
   }
   if (result.aborted) notes.push("The search was aborted; the results above are partial.");
   if (result.truncated) {
+    const limit = result.maxResultsLimit ?? result.maxResults;
     if (result.pattern === undefined) {
-      notes.push(`Showing ${result.files.length} of ${result.eligible} matching files; narrow include/modifiedAfter or raise maxResults (max ${result.maxResults}).`);
+      notes.push(`Showing ${result.files.length} of ${result.eligible} matching files; narrow include/modifiedAfter or raise maxResults (max ${limit}).`);
     } else {
-      notes.push(`Showing the first ${result.matches.length} matching lines (newest files first); narrow the pattern/include or raise maxResults (max ${result.maxResults}).`);
+      notes.push(`Showing the first ${result.matches.length} matching lines (newest files first); narrow the pattern/include or raise maxResults (max ${limit}).`);
     }
   }
   if (result.candidateCapHit) {

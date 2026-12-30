@@ -42,8 +42,9 @@ export function toolsFor(config) {
             type: "array",
             items: { type: "string" },
             description:
-              "Additional directories to search in the same call (merged, newest first). Combine with path or use alone; " +
-              "when more than one root is given, results show absolute paths.",
+              "Directories to search in the same call (merged, newest first, de-duplicated). Use alone, or together with path " +
+              "to add more; when neither path nor paths is given, the session workspace is searched. When more than one root " +
+              "is given, results show absolute paths.",
           },
           include: {
             type: "array",
