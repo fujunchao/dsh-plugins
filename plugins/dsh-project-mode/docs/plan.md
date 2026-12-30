@@ -108,4 +108,4 @@
 ### 验证
 
 - 单测：`node --test` 63 条全绿（新增 8 条新建会话入口用例：复用空白会话切到映射模式、新建会话不记为显式跳过、调用方显式优先、未映射跟随默认、模式不存在/加载失败回退并记录、cwd-only 按目录解析、卸载恢复原始 `create`）。
-- 真机（desktop profile，DSH 0.4.0-rc.2）：重载插件后，在 cz 项目点「新会话」，模式按钮直接显示「创造模式」；`~/.dsh/project-mode.json` 的 `lastApply` 更新为 `preset: "cordis"`、`ok: true`、`resolvedBy: "directory"`。再次点「新会话」仍为「创造模式」；会话内手动切到其它模式后不会被改回。
+- 真机（desktop profile，DSH 0.4.0-rc.2）：重载插件后，把 cz 的空白会话手动切到 `ptc`（模拟复用前的状态），再以 `{ workspaceId: cz, sessionId: 空白会话 }` 调宿主 `sessionController.create`（与客户端「新会话」复用时发出的请求一致）：返回 `agentPreset: "cordis"`，会话记录与当前装配均为 `cordis`；`~/.dsh/project-mode.json` 的 `lastApply` 更新为 `preset: "cordis"`、`ok: true`、`resolvedBy: "workspace"`。随后把该会话手动切回 `ptc`，状态保持 `ptc`（插件不会把手动切换改回）。
