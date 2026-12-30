@@ -37,8 +37,14 @@ export const DEFAULTS = Object.freeze({
   maxSessionsPerProject: 12,
   /** 大纲最多列多少行（超了就换更粗的粒度，再超就分页）。 */
   maxOutlineLines: 120,
-  /** 搜索工具的协作式截止时间（毫秒）。 */
-  searchTimeoutMs: 30_000,
+  /**
+   * 搜索工具的协作式截止时间（毫秒）。
+   *
+   * 30s 不够：`session_find` 首次查询要打开/对账旧 FTS 索引，或等待新会话搜索索引
+   * 建首批分片，实测冷启动首搜会顶到 30s 超时（2026-12-30 真机复现）。官方内置
+   * 搜索工具在 profile 里配的是 120s，这里对齐到同一个量级。
+   */
+  searchTimeoutMs: 120_000,
 });
 
 /** 每个数值字段的合法区间；越界按最近的边界收口，而不是报错。 */
@@ -50,7 +56,7 @@ const RANGES = Object.freeze({
   maxProjects: [1, 200],
   maxSessionsPerProject: [1, 100],
   maxOutlineLines: [10, 500],
-  searchTimeoutMs: [1_000, 120_000],
+  searchTimeoutMs: [1_000, 300_000],
 });
 
 /**

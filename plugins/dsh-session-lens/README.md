@@ -6,16 +6,30 @@
 
 ## 为什么需要它
 
-DSH 官方的会话工具（`session_search` / `session_event_read` / …）按 `cwd` **字符串精确相等**授权（`@deepseek-ai/dsh-tool-session-query` 的 `workspace-access.ts`）：在本项目的对话里，模型读不到别的项目。而 `ctx.sessionQuery` 服务本身从不按 cwd 过滤，人侧的 `@` 提及也早就跨工作区——**缺的只是模型可见、且能自主使用的那条路径**。
+DSH 官方的会话工具（`session_search` / `session_event_read` / …）按 `cwd` **字符串精确相等**授权（`@deepseek-ai/dsh-tool-session-query` 的 `workspace-access.ts`）：在本项目的对话里，模型读不到别的项目。0.4.0-rc.1 起官方搜索改用新的 `ctx.sessionSearch`（折叠子串、CJK 安全、带排名），但作用域仍是本工作区，且默认不索引工具结果；本插件因此把定位收敛到官方够不到的地方。而 `ctx.sessionQuery` 服务本身从不按 cwd 过滤，人侧的 `@` 提及也早就跨工作区——**缺的只是模型可见、且能自主使用的那条路径**。
 
 ## 四个工具
 
 | 工具 | 作用域 | 做什么 |
 |---|---|---|
 | `session_projects` | **本机每个项目** | 列项目（注册表名字 + 路径 + 会话数 + 最近活动）；给 `project` 参数则展开该项目的会话 |
-| `session_find` | **默认本工作区**，`scope: "all"` 才跨项目 | 按字面文本检索；每条命中带项目、会话 id、**步号**与摘录，可直接接一次 `session_read` |
+| `session_find` | **默认本工作区**，`scope: "all"` 才跨项目 | 按内容检索会话（优先新会话搜索索引，CJK 安全；不可用时回退旧 FTS5）；每条命中带项目、会话 id、**步号**与摘录，可直接接一次 `session_read` |
 | `session_grep` | **默认单个会话**，`scope: "workspace"` / `"all"` 才跨会话 | **真正的子串检索**（中文安全）；每条命中带步号、seq、事件类型与摘录 |
 | `session_read` | **任意会话**（点名 id 即授权） | `outline`（目录）/ `text`（人话）/ `surface`（模型当时看到的历史，含工具调用与结果，默认）/ `raw`（未删节日志） |
+
+### 与官方会话工具的分工（DSH 0.4.0-rc.1 起）
+
+官方 `session_search` / `session_event_search` 已换成折叠子串索引（中文两字词可命中、带排名），但只覆盖调用方工作区、`session_search` 排除调用方会话、默认不索引工具结果，也没有事件类型/表层过滤。本插件负责它够不到的部分：
+
+| 场景 | 用谁 |
+|---|---|
+| 工作区内找会话/正文/思考/工具调用（含中文） | 优先官方 `session_search` / `session_event_search` |
+| 跨项目找会话 | `session_projects` → `session_find(scope="all")` / `session_grep(scope="all")` |
+| 搜调用方当前会话、工具结果原文、按 type/surface 过滤、要精确 seq | `session_grep` |
+| 按步区间读某个会话 | `session_read` |
+| 谱系 / 单个事件 | 官方 `session_trace` / `session_event_trace` / `session_event_read` |
+
+`session_find` 优先接同一套新索引（`ctx.sessionSearch`），跨项目检索也是 CJK 安全的；只有新索引不可用（旧宿主或没有 provider）时才回退旧的 `ctx.sessionQuery.searchSessions`（FTS5 `unicode61` 分词，中文两字词召回极低）。结果首行会写明本次引擎，旧 FTS 零命中时提示改用 `session_grep` 或官方 `session_search`。
 
 ### 检索参数：limit 越界不报错，跨会话用 offset 翻页
 
@@ -72,7 +86,7 @@ session_read(from=620, to=626)                   → 正文
 ## 开发与测试
 
 ```powershell
-node --test          # 102 条：步映射、大纲粒度阶梯、脱敏、围栏转义、预算截断、子会话过滤、字面检索、limit 钳制与 offset 翻页、端到端工具调用
+node --test          # 111 条：步映射、大纲粒度阶梯、脱敏、围栏转义、预算截断、子会话过滤、新索引优先与旧 FTS 回退、字面检索、limit 钳制与 offset 翻页、端到端工具调用
 ```
 
 测试用**真实会话日志**当 fixture（`tests/support/corpus.js`），因此不需要启动 DSH。注意日志是**多帧 zstd 追加**，单次解压只会拿到第一帧（823 KB 的文件只解出 274 字节且不报错）——fixture 读取器按 zstd 魔数逐帧解码，生产代码则一律走 `ctx.sessionQuery`，从不自己读文件。
@@ -88,6 +102,11 @@ node --test          # 102 条：步映射、大纲粒度阶梯、脱敏、围�
 | 5 | 只读：`~/.dsh/sessions` 前后对比 344 个文件 | ✅ 只有本会话自己的日志在增长，其余 343 个文件 size/mtime 全未变 |
 
 第 4 项就是为什么要有真机验收：单元测试的样本里没有 `Authorization: Token …` 这种写法，而真实会话里有。
+
+### 2026-12-30 复测：内置新搜索与冷启动超时
+
+- 内置 `session_search("客户")` 立即返回 100 条中文命中（新索引仍在后台补全，提示覆盖不完整）；同一词我们的 `session_find` 首次 30 秒超时、重试成功 → 默认 `searchTimeoutMs` 提到 120 秒，与 profile 里内置工具的配置对齐。
+- 据此新增 P1：`session_find` 优先接 `ctx.sessionSearch`（保留旧 FTS 回退），并把分工写进提示词与工具描述，避免模型在中文场景绕开更快的内置索引。
 
 ## 相关文档
 

@@ -8,12 +8,13 @@
 
 | 文件 | 职责 |
 |---|---|
-| `lib/index.js` | 插件入口：注入声明、提示词段落、三个工具注册 |
+| `lib/index.js` | 插件入口：注入声明、提示词段落、四个工具注册 |
 | `lib/tools.js` | 工具描述与参数 schema（手写标准 JSON Schema，不导入 `@deepseek-ai/*`） |
 | `lib/config.js` | 配置归一化（区间收口，不抛异常——配置错不该让工具消失） |
 | `lib/caller.js` | 调用方身份、会话 id 解析、`dsh-session:` 规范 URI |
 | `lib/projects.js` | 注册项目 vs cwd 桶的合并、目录与会话列表渲染 |
-| `lib/find.js` | 跨区检索：作用域过滤、子会话过滤、命中带步号 |
+| `lib/find.js` | 跨区检索：优先新 `ctx.sessionSearch` 索引，回退旧 FTS5；作用域过滤、子会话过滤、命中带步号 |
+| `lib/grep.js` | 字面检索（子串）：调用方当前会话、工具结果、type/surface 过滤，跨会话带扫描预算与覆盖率报告 |
 | `lib/read.js` | 四种阅读模式、步区间、预算截断与续读 |
 | `lib/outline.js` | 大纲的粒度阶梯（步 → 叙述段 → 轮次） |
 | `lib/steps.js` | 步/轮次映射与区间计算 |
@@ -22,6 +23,16 @@
 | `lib/budget.js` | 字节预算与裁剪 |
 
 纯函数与 I/O 分开：除 `index/read/find/projects` 之外全部无副作用，`node --test` 可直接跑。
+
+## 与官方会话工具的分工（DSH 0.4.0-rc.1 起）
+
+官方 `session_search` / `session_event_search` 已改用新的 `ctx.sessionSearch`（`dsh-session-search-sqlite`）：折叠后任意子串 + trigram / CJK 双字倒排，中文两字词可命中、带排名；但只覆盖调用方工作区（`cwd` 精确相等）、`session_search` 排除调用方会话、默认不索引工具结果（`indexToolResults=false`），也没有事件类型/表层过滤。
+
+所以本插件不再以「官方不会搜中文」为卖点，而是收敛到官方够不到的地方：
+
+- `session_find` 优先走同一套新索引（`ctx.get("sessionSearch")`，可跨项目），只有新索引不可用或抛错时才回退旧的 `ctx.sessionQuery.searchSessions`（FTS5 `unicode61` 分词）；结果首行注明本次引擎，旧 FTS 零命中时提示改用 `session_grep` 或官方 `session_search`。
+- `session_grep` 走 `ctx.sessionQuery.filterEvents` 的 `text` 子句（编译成 `new RegExp(pattern, "iu")`），负责调用方当前会话、工具结果原文、type/surface 过滤与精确 seq；子串匹配没有索引可用、每会话约 340ms 解码，所以跨会话模式按最近创建往前扫，用 `maxGrepScanSessions` 封顶，并把「扫了多少、还剩多少没扫」写进输出——预算不足时说清楚，比假装全量有用；更早的会话用 `offset` 翻页。
+- 旧 FTS 的中文召回实测（13.9 万条文档）：`客户` 4,150→1（0.02%）、`产品` 488→16、`报价` 33→4、`单价` 3→0——这只用于说明回退路径的局限，不代表新索引。
 
 ## 两次被真实数据推翻的设计
 
@@ -72,7 +83,7 @@ turn 是 **agent 处理周期**，不是人提问的单位：一轮平均 34 步
 | 决策 | 理由 |
 |---|---|
 | 默认 `scope: "workspace"`，跨区显式 `"all"` | 读取权限本来就不设防（沙箱只管写），这道门是**意图可见性**，不是安全边界 |
-| 与官方五件套并存，不顶替、不 fork | 升级风险落在 `ctx.sessionQuery` 公共 API 上，而不是私有补丁 |
+| 与官方五件套并存，不顶替、不 fork | 升级风险落在 `ctx.sessionSearch` / `ctx.sessionQuery` 公共 API 上，而不是私有补丁 |
 | 来源围栏 + `<` 转义 | 源文本伪造不出围栏、工具结果或下一条消息；`ref` 可粘贴成 `@` 引用 |
 | 不说道德警告 | 内容类型与本工作区一致，说教只会让模型对所有材料打折扣 |
 | 秘密默认打码、显式 `include_secrets` 放行 | 防的是秘密自己流进笔记/记忆/git，不是防模型 |
@@ -82,7 +93,7 @@ turn 是 **agent 处理周期**，不是人提问的单位：一轮平均 34 步
 
 见 `README.md` 的“开发与测试”与“真机验收”。要点：
 
-- 80 条 `node --test`，含真实会话日志 fixture；
+- 111 条 `node --test`，含真实会话日志 fixture；新增新索引优先/旧 FTS 回退/标题命中/覆盖不完整/组合失败等用例；
 - 真实预演：cz 最大会话（1,034 步 / 6,808 事件）→ 顶层大纲 18 行（`t0–t17`），下钻 `from=614,to=758` 得到 30 余行可读段落（每行 15–45 KB）；
 - **脱敏的漏洞只能靠真机抓**：单元测试样本里没有 `Authorization: Token demo-7f3a91` 与散文 `token demo-7f3a91` 这两种写法，第一版规则放过了它们；补 `auth-token`（含 Token/Bearer/Basic/Digest/ApiKey scheme）与“散文 secret 词 + 像凭据的值（含数字或 ≥24 字符）”两条规则后打码成立。同时加了 `looksSecretValue` 守卫，避免把 `token generation`、`token budget` 这类普通词组误伤；
 - 只读复核：`~/.dsh/sessions` 344 个文件前后对比，只有本会话自己的日志在增长。

@@ -25,6 +25,8 @@ export const name = "session-lens";
 /**
  * 硬依赖：工具注册表、提示词注册表、会话查询服务。
  * `workspaceRegistry` 走可选读取（`ctx.get`）——没有它时退化成“按 cwd 分组”，而不是整插件不加载。
+ * `sessionSearch`（DSH 0.4.0-rc.1 起的新会话搜索索引）同样走可选读取：有就用它做
+ * `session_find` 的优先引擎，没有就退回 `sessionQuery` 的旧 FTS5。
  */
 export const inject = ["tools", "systemPrompt", "sessionQuery"];
 

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { DEFAULTS } from "../lib/config.js";
 import { apply } from "../lib/index.js";
 import { createExec, createFixtureContext, createFixtureStore } from "./support/fixture-store.js";
 
@@ -57,13 +58,17 @@ function createPluginContext() {
   return { ctx, tools, sections };
 }
 
-test("apply 注册四个工具与一段指引", () => {
+test("apply 注册四个工具与一段指引（含与官方工具的分工）", () => {
   const { ctx, tools, sections } = createPluginContext();
   apply(ctx, { redactSecrets: false });
   assert.deepEqual([...tools.keys()].sort(), ["session_find", "session_grep", "session_projects", "session_read"]);
   assert.equal(sections.length, 1);
   assert.equal(sections[0].name, "tool:session-lens");
   assert.ok(sections[0].text.includes('scope="all"'), sections[0].text);
+  assert.ok(sections[0].text.includes("session_search"), sections[0].text);
+  assert.ok(sections[0].text.includes("CJK-safe"), sections[0].text);
+  assert.equal(tools.get("session_find").timeoutMs, DEFAULTS.searchTimeoutMs);
+  assert.equal(DEFAULTS.searchTimeoutMs, 120_000);
 });
 
 test("工具描述的第一句就写清作用域边界", () => {
@@ -86,19 +91,26 @@ test("limit 的 schema 注入配置上限，session_grep 另有 offset 翻页参
   assert.equal(tools.get("session_find").parameters.properties.offset, undefined);
 });
 
-test("描述如实区分 FTS 与字面子串：不把 session_find 说成 substring scan", () => {
+test("描述如实区分新索引子串与旧 FTS 回退，并写清与官方的分工", () => {
   const { ctx, tools } = createPluginContext();
   apply(ctx, {});
+  const find = tools.get("session_find");
+  const findDescription = find.description;
   const findQuery = tools.get("session_find").parameters.properties.query.description;
-  // 允许出现 "not a substring scan" 这样的否定说明，但不许把它当成自己的能力来宣称。
+  // 新索引是折叠子串；旧 FTS 回退必须显式否认自己是子串扫描。
+  assert.ok(/folded substring/i.test(findQuery), findQuery);
   assert.ok(/not a substring scan/i.test(findQuery), `应显式否认子串扫描：${findQuery}`);
-  assert.ok(!/^literal text to match \(case-insensitive substring/i.test(findQuery), findQuery);
   assert.ok(/fts5/i.test(findQuery), findQuery);
   assert.ok(/session_grep/.test(findQuery), findQuery);
+  assert.ok(/official session_search/.test(findDescription), findDescription);
+  assert.ok(/scope="all"/.test(findDescription), findDescription);
 
   const grep = tools.get("session_grep");
   assert.ok(/substring/i.test(grep.description), grep.description);
   assert.ok(/cjk/i.test(grep.description), grep.description);
+  assert.ok(/session_search/.test(grep.description), grep.description);
+  // 旧说法（官方 session_event_search 也走 FTS5）已不成立，不能留在描述里误导模型。
+  assert.ok(!/session_event_search miss/i.test(grep.description), grep.description);
 });
 
 test("注册的定义可被工具注册表消费：schema 是对象根且封闭", () => {
