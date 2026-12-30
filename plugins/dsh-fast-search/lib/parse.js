@@ -1,7 +1,7 @@
 /**
  * 参数解析与校验。
  *
- * 模型给的参数是不可信输入：时间格式、glob 列表、正则、maxResults 都在这里收口，
+ * 模型给的参数是不可信输入：时间格式、大小、glob 列表、正则、maxResults 都在这里收口，
  * 错误信息要能直接告诉模型怎么改（例如 "Set literal=true ..."）。
  *
  * @module dsh-fast-search/parse
@@ -20,6 +20,19 @@ const UNIT_MS = Object.freeze({
   h: 3_600_000,
   d: 86_400_000,
   w: 7 * 86_400_000,
+});
+
+const SIZE_TEXT = /^(\d+(?:\.\d+)?)\s*(b|k|kb|m|mb|g|gb|t|tb)?$/i;
+const SIZE_UNIT = Object.freeze({
+  b: 1,
+  k: 1024,
+  kb: 1024,
+  m: 1024 ** 2,
+  mb: 1024 ** 2,
+  g: 1024 ** 3,
+  gb: 1024 ** 3,
+  t: 1024 ** 4,
+  tb: 1024 ** 4,
 });
 
 /**
@@ -72,6 +85,31 @@ export function parseWhen(value, field, now = Date.now()) {
 }
 
 /**
+ * 把大小参数解析成字节数。
+ *
+ * 接受字节数（数字）或带单位的字符串：`500kb`、`10mb`、`1gb`、`2t`（也接受 `k`/`m`/`g` 简写，
+ * 不带单位按字节算）。单位按 1024 进制。
+ *
+ * @param {unknown} value 模型传的原始值。
+ * @param {string} field 字段名（用于报错）。
+ * @returns {number} 字节数（非负整数）。
+ */
+export function parseSize(value, field) {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return Math.round(value);
+  }
+  if (typeof value === "string") {
+    const match = SIZE_TEXT.exec(value.trim());
+    if (match !== null) {
+      const amount = Number(match[1]);
+      const unit = (match[2] ?? "b").toLowerCase();
+      return Math.round(amount * SIZE_UNIT[unit]);
+    }
+  }
+  throw new Error(`${field} must be a size like "500kb", "10mb", "1gb" (or a non-negative byte count)`);
+}
+
+/**
  * 解析 glob 列表参数：接受字符串或字符串数组，去掉空项。
  * @param {unknown} value 原始值。
  * @param {string} field 字段名。
@@ -92,28 +130,58 @@ function parseGlobList(value, field) {
 }
 
 /**
+ * 解析目录参数：`path` 单个、`paths` 多个，合并去重并校验存在性。
+ * @param {unknown} rawPath 单个目录参数。
+ * @param {unknown} rawPaths 多个目录参数。
+ * @param {string} cwd 调用方会话的工作目录（相对路径的基准）。
+ * @returns {string[]} 绝对目录列表（至少一个）。
+ */
+function parseRoots(rawPath, rawPaths, cwd) {
+  const values = [];
+  const push = (value, field) => {
+    if (value === undefined || value === null) return;
+    const list = typeof value === "string" ? [value] : Array.isArray(value) ? value : null;
+    if (list === null) throw new Error(`${field} must be a directory path or an array of directory paths`);
+    for (const item of list) {
+      if (typeof item !== "string" || item.trim() === "") {
+        throw new Error(`${field} entries must be non-empty directory paths`);
+      }
+      values.push(item.trim());
+    }
+  };
+  // path 缺省即会话工作目录；paths 是追加的额外搜索根。
+  push(rawPath, "path");
+  if (rawPath === undefined || rawPath === null) values.push(".");
+  push(rawPaths, "paths");
+
+  const roots = [];
+  for (const value of values) {
+    const resolved = path.resolve(cwd, value);
+    let info;
+    try {
+      info = statSync(resolved);
+    } catch {
+      throw new Error(`path does not exist: ${resolved}`);
+    }
+    if (!info.isDirectory()) throw new Error(`path is not a directory: ${resolved}`);
+    if (!roots.includes(resolved)) roots.push(resolved);
+  }
+  return roots;
+}
+
+/**
  * 把工具参数解析成检索输入。
  * @param {unknown} raw 模型传的参数对象。
  * @param {typeof import("./config.js").DEFAULTS} config 归一化配置。
  * @param {string} cwd 调用方会话的工作目录（path 缺省时的搜索根）。
  * @param {number} [now] 当前时刻（毫秒），测试可注入。
- * @returns {{root: string, include: string[], exclude: string[], modifiedAfterMs: number | undefined, modifiedBeforeMs: number | undefined, modifiedAfterText: string | undefined, modifiedBeforeText: string | undefined, pattern: string | undefined, literal: boolean, ignoreCase: boolean, maxResults: number, timeoutMs: number}} 检索输入。
+ * @returns {{roots: string[], include: string[], exclude: string[], modifiedAfterMs: number | undefined, modifiedBeforeMs: number | undefined, modifiedAfterText: string | undefined, modifiedBeforeText: string | undefined, pattern: string | undefined, literal: boolean, ignoreCase: boolean, pathPattern: string | undefined, minSize: number | undefined, maxSize: number | undefined, minSizeText: string | undefined, maxSizeText: string | undefined, useDefaultExcludes: boolean, maxResults: number, timeoutMs: number, maxContentFileBytes: number, maxLineChars: number}} 检索输入。
  */
 export function parseArgs(raw, config, cwd, now = Date.now()) {
   const args = raw !== null && typeof raw === "object" ? raw : {};
 
-  const rawPath = typeof args.path === "string" && args.path.trim() !== "" ? args.path.trim() : undefined;
-  const root = path.resolve(cwd, rawPath ?? ".");
-  let info;
-  try {
-    info = statSync(root);
-  } catch {
-    throw new Error(`path does not exist: ${root}`);
-  }
-  if (!info.isDirectory()) throw new Error(`path is not a directory: ${root}`);
-
   const input = {
-    root,
+    roots: parseRoots(args.path, args.paths, cwd),
     include: parseGlobList(args.include, "include"),
     exclude: parseGlobList(args.exclude, "exclude"),
     modifiedAfterMs: undefined,
@@ -123,6 +191,12 @@ export function parseArgs(raw, config, cwd, now = Date.now()) {
     pattern: undefined,
     literal: false,
     ignoreCase: false,
+    pathPattern: undefined,
+    minSize: undefined,
+    maxSize: undefined,
+    minSizeText: undefined,
+    maxSizeText: undefined,
+    useDefaultExcludes: true,
     maxResults: config.maxResults,
     timeoutMs: config.timeoutMs,
     maxContentFileBytes: config.maxContentFileBytes,
@@ -142,13 +216,27 @@ export function parseArgs(raw, config, cwd, now = Date.now()) {
     throw new Error("modifiedAfter is later than modifiedBefore; swap them or widen the range");
   }
 
+  if (args.minSize !== undefined && args.minSize !== null && args.minSize !== "") {
+    input.minSize = parseSize(args.minSize, "minSize");
+    input.minSizeText = String(args.minSize).trim();
+  }
+  if (args.maxSize !== undefined && args.maxSize !== null && args.maxSize !== "") {
+    input.maxSize = parseSize(args.maxSize, "maxSize");
+    input.maxSizeText = String(args.maxSize).trim();
+  }
+  if (input.minSize !== undefined && input.maxSize !== undefined && input.minSize > input.maxSize) {
+    throw new Error("minSize is larger than maxSize; swap them or widen the range");
+  }
+
+  if (typeof args.useDefaultExcludes === "boolean") input.useDefaultExcludes = args.useDefaultExcludes;
+  if (typeof args.literal === "boolean") input.literal = args.literal;
+  if (typeof args.ignoreCase === "boolean") input.ignoreCase = args.ignoreCase;
+
   if (args.pattern !== undefined && args.pattern !== null) {
     if (typeof args.pattern !== "string" || args.pattern === "") {
       throw new Error("pattern must be a non-empty string when given");
     }
     input.pattern = args.pattern;
-    if (typeof args.literal === "boolean") input.literal = args.literal;
-    if (typeof args.ignoreCase === "boolean") input.ignoreCase = args.ignoreCase;
     if (!input.literal) {
       try {
         // 只做合法性校验；真正的匹配在 ripgrep 或 Node 回退里执行。
@@ -158,6 +246,20 @@ export function parseArgs(raw, config, cwd, now = Date.now()) {
           `pattern is not a valid regular expression: ${error instanceof Error ? error.message : String(error)}. Set literal=true to search for the text as-is.`,
         );
       }
+    }
+  }
+
+  if (args.pathPattern !== undefined && args.pathPattern !== null) {
+    if (typeof args.pathPattern !== "string" || args.pathPattern.trim() === "") {
+      throw new Error("pathPattern must be a non-empty string when given");
+    }
+    input.pathPattern = args.pathPattern;
+    try {
+      new RegExp(input.pathPattern, input.ignoreCase ? "i" : "");
+    } catch (error) {
+      throw new Error(
+        `pathPattern is not a valid regular expression: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   }
 

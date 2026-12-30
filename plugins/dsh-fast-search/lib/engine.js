@@ -1,11 +1,13 @@
 /**
- * 检索引擎：枚举候选 → 按修改时间过滤 → 可选内容匹配。
+ * 检索引擎：枚举候选 → 路径正则/时间/大小过滤 → 可选内容匹配。
  *
  * 顺序很关键：
- *  1. 枚举：ripgrep `--files` 带 include/exclude，或纯 Node 遍历（回退）。默认排除
- *     node_modules/.git/dist/... —— 这是"快"的来源。
- *  2. 过滤：对候选逐个 `stat`，按 modifiedAfter/modifiedBefore 过滤并按 mtime 倒序。
- *  3. 内容：有 pattern 时，只对过滤后的文件列表跑 `rg --json`（分块传参），命中行数到
+ *  1. 枚举：ripgrep `--files` 带 include/exclude（可一次传多个搜索根），或纯 Node 遍历
+ *     （回退）。默认排除 node_modules/.git/dist/... —— 这是"快"的来源；`useDefaultExcludes:
+ *     false` 可以单次关掉默认清单（只保留显式 exclude）。
+ *  2. 过滤：先按 `pathPattern` 正则筛相对路径（不 stat），再对候选逐个 `stat`，按
+ *     modifiedAfter/modifiedBefore 与 minSize/maxSize 过滤，并按 mtime 倒序。
+ *  3. 内容：有 pattern 时，只对过滤后的文件列表跑 `rg --json -j1`（分块传参），命中行数到
  *     maxResults 即停；没有 ripgrep 时用 Node 逐行正则。
  *
  * 全程受一个时间预算约束：到点返回已得的部分结果并标 timedOut，不挂死、不拖住会话。
@@ -51,12 +53,49 @@ export function previewLine(text, maxChars) {
 }
 
 /**
- * 并发地对候选文件做 stat 并按 mtime 过滤。
- * @param {string[]} candidates 候选文件绝对路径。
- * @param {object} input 解析后的输入（含 root / modifiedAfterMs / modifiedBeforeMs）。
+ * 判断绝对路径属于哪个搜索根（path.relative 不越界）。
+ * @param {string[]} roots 搜索根列表。
+ * @param {string} absolute 绝对路径。
+ * @returns {string} 所属搜索根。
+ */
+function rootOf(roots, absolute) {
+  for (const root of roots) {
+    const relative = path.relative(root, absolute);
+    if (relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative)) return root;
+  }
+  // 极端情况（rg 输出了规范化后的大小写差异等）：取最长前缀。
+  let best = roots[0];
+  for (const root of roots) {
+    if (absolute.toLowerCase().startsWith(root.toLowerCase()) && root.length > best.length) best = root;
+  }
+  return best;
+}
+
+/**
+ * 把候选绝对路径包装成带根/相对路径/展示路径的条目。
+ * @param {string[]} roots 搜索根。
+ * @param {string} absolute 绝对路径。
+ * @returns {{abs: string, root: string, rel: string, posixRel: string, display: string}} 候选条目。
+ */
+function makeCandidate(roots, absolute) {
+  const root = rootOf(roots, absolute);
+  const rel = path.relative(root, absolute) || path.basename(absolute);
+  return {
+    abs: absolute,
+    root,
+    rel,
+    posixRel: rel.split(path.sep).join("/"),
+    display: roots.length > 1 ? absolute : rel,
+  };
+}
+
+/**
+ * 并发地对候选文件做 stat 并按时间/大小过滤。
+ * @param {{abs: string, root: string, rel: string, posixRel: string, display: string}[]} candidates 候选。
+ * @param {object} input 解析后的输入。
  * @param {number} deadline 时间预算截止时刻（毫秒）。
  * @param {AbortSignal | undefined} signal 取消信号。
- * @returns {Promise<{entries: {abs: string, rel: string, mtimeMs: number, size: number}[], timedOut: boolean, aborted: boolean}>} 过滤结果。
+ * @returns {Promise<{entries: {abs: string, root: string, rel: string, display: string, mtimeMs: number, size: number}[], timedOut: boolean, aborted: boolean}>} 过滤结果。
  */
 async function statAndFilter(candidates, input, deadline, signal) {
   const entries = [];
@@ -78,19 +117,23 @@ async function statAndFilter(candidates, input, deadline, signal) {
       const index = cursor;
       cursor += 1;
       if (index >= candidates.length) return;
-      const absolute = candidates[index];
+      const candidate = candidates[index];
       let info;
       try {
-        info = await stat(absolute);
+        info = await stat(candidate.abs);
       } catch {
         continue; // 文件在枚举后被删 / 无权限：跳过
       }
       if (!info.isFile()) continue;
       if (input.modifiedAfterMs !== undefined && info.mtimeMs < input.modifiedAfterMs) continue;
       if (input.modifiedBeforeMs !== undefined && info.mtimeMs > input.modifiedBeforeMs) continue;
+      if (input.minSize !== undefined && info.size < input.minSize) continue;
+      if (input.maxSize !== undefined && info.size > input.maxSize) continue;
       entries.push({
-        abs: absolute,
-        rel: path.relative(input.root, absolute) || path.basename(absolute),
+        abs: candidate.abs,
+        root: candidate.root,
+        rel: candidate.rel,
+        display: candidate.display,
         mtimeMs: info.mtimeMs,
         size: info.size,
       });
@@ -127,7 +170,7 @@ function chunkEntries(entries) {
 /**
  * 用 ripgrep 在给定文件列表里做内容匹配（按 mtime 倒序，命中到上限即停）。
  * @param {string} rgPath rg 可执行文件。
- * @param {{abs: string, rel: string, mtimeMs: number}[]} entries 候选文件。
+ * @param {{abs: string, display: string, mtimeMs: number}[]} entries 候选文件。
  * @param {object} input 解析后的输入。
  * @param {object} state 跨调用共享的状态（matches / truncated / timedOut / aborted）。
  * @param {number} deadline 时间预算截止时刻。
@@ -152,7 +195,7 @@ async function contentWithRg(rgPath, entries, input, state, deadline, signal) {
     const argv = [...baseArgs, "-e", input.pattern, "--", ...chunk.map((entry) => entry.abs)];
     const byAbs = new Map(chunk.map((entry) => [path.resolve(entry.abs), entry]));
     const run = await runRg(rgPath, argv, {
-      cwd: input.root,
+      cwd: input.roots[0],
       timeoutMs: remaining,
       signal,
       onLine: (line) => {
@@ -166,12 +209,12 @@ async function contentWithRg(rgPath, entries, input, state, deadline, signal) {
         const data = record.data ?? {};
         const fileText = data.path?.text;
         if (typeof fileText !== "string") return true;
-        const absolute = path.resolve(input.root, fileText);
+        const absolute = path.resolve(input.roots[0], fileText);
         const entry = byAbs.get(absolute);
-        const rel = entry?.rel ?? path.relative(input.root, absolute);
+        const display = entry?.display ?? absolute;
         const mtimeMs = entry?.mtimeMs ?? 0;
         state.matches.push({
-          rel,
+          path: display,
           abs: absolute,
           mtimeMs,
           line: Number(data.line_number ?? 0),
@@ -196,7 +239,7 @@ async function contentWithRg(rgPath, entries, input, state, deadline, signal) {
 
 /**
  * 纯 Node 内容匹配（ripgrep 不可用时的回退）。
- * @param {{abs: string, rel: string, mtimeMs: number, size: number}[]} entries 候选文件。
+ * @param {{abs: string, display: string, mtimeMs: number, size: number}[]} entries 候选文件。
  * @param {object} input 解析后的输入。
  * @param {object} state 共享状态。
  * @param {number} deadline 时间预算截止时刻。
@@ -231,7 +274,7 @@ async function contentWithNode(entries, input, state, deadline, signal) {
     for (let index = 0; index < lines.length; index += 1) {
       if (!matcher.test(lines[index])) continue;
       state.matches.push({
-        rel: entry.rel,
+        path: entry.display,
         abs: entry.abs,
         mtimeMs: entry.mtimeMs,
         line: index + 1,
@@ -256,7 +299,9 @@ export async function searchFiles(input, config, options = {}) {
   const started = Date.now();
   const deadline = started + input.timeoutMs;
   const signal = options.signal;
-  const excludes = [...new Set([...config.defaultExcludes, ...input.exclude])];
+  const excludes = input.useDefaultExcludes
+    ? [...new Set([...config.defaultExcludes, ...input.exclude])]
+    : [...new Set(input.exclude)];
   const rgPath = options.rgPath !== undefined
     ? options.rgPath
     : resolveRgPath(config, { allowPath: options.allowPath });
@@ -271,15 +316,40 @@ export async function searchFiles(input, config, options = {}) {
   };
 
   // ── 1. 枚举候选 ──────────────────────────────────────────────────────────
+  /** @type {{abs: string, root: string, rel: string, posixRel: string, display: string}[]} */
   let candidates = [];
   let backend = rgPath !== null ? "rg" : "node";
+
+  const walkAll = async () => {
+    const found = [];
+    for (const root of input.roots) {
+      if (state.timedOut || state.aborted) break;
+      const walk = await walkFiles(root, {
+        include: input.include,
+        excludes,
+        deadline,
+        signal,
+        maxFiles: Math.max(1, MAX_CANDIDATES - found.length),
+      });
+      for (const absolute of walk.files) found.push(makeCandidate(input.roots, absolute));
+      if (walk.timedOut) state.timedOut = true;
+      if (walk.aborted) state.aborted = true;
+      if (walk.truncated) state.candidateCapHit = true;
+      if (found.length >= MAX_CANDIDATES) {
+        state.candidateCapHit = true;
+        break;
+      }
+    }
+    return found;
+  };
+
   if (rgPath !== null) {
     const argv = ["--no-config", "--files", "--no-ignore", "--hidden", "--no-messages"];
     for (const glob of input.include) argv.push("-g", glob);
     for (const glob of excludes) argv.push("-g", `!${glob}`);
-    argv.push("--", input.root);
+    argv.push("--", ...input.roots);
     const run = await runRg(rgPath, argv, {
-      cwd: input.root,
+      cwd: input.roots[0],
       timeoutMs: Math.max(1, deadline - Date.now()),
       signal,
       maxLines: MAX_CANDIDATES,
@@ -287,51 +357,42 @@ export async function searchFiles(input, config, options = {}) {
     candidates = run.lines
       .map((line) => line.trim())
       .filter((line) => line !== "")
-      .map((line) => path.resolve(input.root, line));
+      .map((line) => makeCandidate(input.roots, path.resolve(input.roots[0], line)));
     if (run.timedOut) state.timedOut = true;
     if (run.aborted) state.aborted = true;
     if (run.stopped) state.candidateCapHit = true;
     if (run.error !== undefined && candidates.length === 0 && run.code === null) {
       // rg 起不来：退回 Node 遍历。
       backend = "node";
-      const walk = await walkFiles(input.root, {
-        include: input.include,
-        excludes,
-        deadline,
-        signal,
-        maxFiles: MAX_CANDIDATES,
-      });
-      candidates = walk.files;
-      if (walk.timedOut) state.timedOut = true;
-      if (walk.aborted) state.aborted = true;
-      if (walk.truncated) state.candidateCapHit = true;
+      candidates = await walkAll();
     }
   } else {
-    const walk = await walkFiles(input.root, {
-      include: input.include,
-      excludes,
-      deadline,
-      signal,
-      maxFiles: MAX_CANDIDATES,
-    });
-    candidates = walk.files;
-    if (walk.timedOut) state.timedOut = true;
-    if (walk.aborted) state.aborted = true;
-    if (walk.truncated) state.candidateCapHit = true;
+    candidates = await walkAll();
   }
 
-  // ── 2. stat + mtime 过滤 ────────────────────────────────────────────────
+  // ── 2. pathPattern 正则（不 stat） ────────────────────────────────────────
+  if (input.pathPattern !== undefined) {
+    const pathMatcher = new RegExp(input.pathPattern, input.ignoreCase ? "i" : "");
+    candidates = candidates.filter((candidate) => pathMatcher.test(candidate.posixRel));
+  }
+
+  // ── 3. stat + 时间/大小过滤 ──────────────────────────────────────────────
   const filtered = await statAndFilter(candidates, input, deadline, signal);
   if (filtered.timedOut) state.timedOut = true;
   if (filtered.aborted) state.aborted = true;
-  const entries = filtered.entries.sort((a, b) => b.mtimeMs - a.mtimeMs || a.rel.localeCompare(b.rel));
+  const entries = filtered.entries.sort((a, b) => b.mtimeMs - a.mtimeMs || a.display.localeCompare(b.display));
 
   const result = {
-    root: input.root,
+    roots: input.roots,
     include: input.include,
     exclude: excludes,
     modifiedAfterText: input.modifiedAfterText,
     modifiedBeforeText: input.modifiedBeforeText,
+    pathPattern: input.pathPattern,
+    minSize: input.minSize,
+    maxSize: input.maxSize,
+    minSizeText: input.minSizeText,
+    maxSizeText: input.maxSizeText,
     pattern: input.pattern,
     literal: input.literal,
     ignoreCase: input.ignoreCase,
@@ -351,10 +412,10 @@ export async function searchFiles(input, config, options = {}) {
     elapsedMs: 0,
   };
 
-  // ── 3. 无 pattern：直接返回文件页 ─────────────────────────────────────────
+  // ── 4. 无 pattern：直接返回文件页 ─────────────────────────────────────────
   if (input.pattern === undefined) {
     result.files = entries.slice(0, input.maxResults).map((entry) => ({
-      rel: entry.rel,
+      path: entry.display,
       mtimeMs: entry.mtimeMs,
       size: entry.size,
     }));
@@ -363,7 +424,7 @@ export async function searchFiles(input, config, options = {}) {
     return result;
   }
 
-  // ── 4. 有 pattern：内容匹配 ───────────────────────────────────────────────
+  // ── 5. 有 pattern：内容匹配 ───────────────────────────────────────────────
   if (backend === "rg" && rgPath !== null) {
     await contentWithRg(rgPath, entries, input, state, deadline, signal);
     if (state.rgFailed !== undefined && state.matches.length === 0) {
@@ -378,9 +439,9 @@ export async function searchFiles(input, config, options = {}) {
 
   result.backend = backend;
   result.matches = state.matches.sort(
-    (a, b) => b.mtimeMs - a.mtimeMs || a.rel.localeCompare(b.rel) || a.line - b.line,
+    (a, b) => b.mtimeMs - a.mtimeMs || a.path.localeCompare(b.path) || a.line - b.line,
   );
-  result.matchedFileCount = new Set(result.matches.map((match) => match.rel)).size;
+  result.matchedFileCount = new Set(result.matches.map((match) => match.path)).size;
   result.truncated = state.truncated;
   result.timedOut = state.timedOut;
   result.aborted = state.aborted;

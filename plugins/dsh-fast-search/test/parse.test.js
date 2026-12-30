@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 
 import { normalizeConfig } from "../lib/config.js";
-import { parseArgs, parseWhen } from "../lib/parse.js";
+import { parseArgs, parseSize, parseWhen } from "../lib/parse.js";
 import { makeTree } from "./support/fixture.js";
 
 const NOW = new Date(2026, 11, 30, 20, 0, 0).getTime();
@@ -35,11 +35,52 @@ test("parseArgs：path 相对会话工作目录解析，缺省即工作目录", 
   const root = makeTree({ "a.md": "x", "sub/b.md": "y" });
   const config = normalizeConfig({});
   const byDefault = parseArgs({}, config, root, NOW);
-  assert.equal(byDefault.root, root);
+  assert.deepEqual(byDefault.roots, [root]);
   const nested = parseArgs({ path: "sub" }, config, root, NOW);
-  assert.equal(nested.root, path.join(root, "sub"));
+  assert.deepEqual(nested.roots, [path.join(root, "sub")]);
   assert.throws(() => parseArgs({ path: "no-such-dir" }, config, root, NOW), /path does not exist/u);
   assert.throws(() => parseArgs({ path: "a.md" }, config, root, NOW), /not a directory/u);
+});
+
+test("parseArgs：paths 追加多个搜索根并去重", () => {
+  const root = makeTree({ "a.md": "x", "sub/b.md": "y", "sub2/c.md": "z" });
+  const input = parseArgs({ path: ".", paths: ["sub", "sub2", "sub"] }, normalizeConfig({}), root, NOW);
+  assert.deepEqual(input.roots, [root, path.join(root, "sub"), path.join(root, "sub2")]);
+  const onlyPaths = parseArgs({ paths: "sub" }, normalizeConfig({}), root, NOW);
+  assert.deepEqual(onlyPaths.roots, [root, path.join(root, "sub")]);
+  assert.throws(() => parseArgs({ paths: ["no-such"] }, normalizeConfig({}), root, NOW), /path does not exist/u);
+});
+
+test("parseSize：支持 kb/mb/gb 与纯数字，非法输入报错", () => {
+  assert.equal(parseSize(1024, "minSize"), 1024);
+  assert.equal(parseSize("500kb", "minSize"), 500 * 1024);
+  assert.equal(parseSize("10 MB", "minSize"), 10 * 1024 ** 2);
+  assert.equal(parseSize("1g", "minSize"), 1024 ** 3);
+  assert.equal(parseSize("2048", "minSize"), 2048);
+  assert.throws(() => parseSize("10 parsecs", "minSize"), /must be a size like/u);
+  assert.throws(() => parseSize(-1, "minSize"), /must be a size like/u);
+});
+
+test("parseArgs：minSize / maxSize 解析与大小顺序校验", () => {
+  const root = makeTree({ "a.md": "x" });
+  const input = parseArgs({ minSize: "1kb", maxSize: "10mb" }, normalizeConfig({}), root, NOW);
+  assert.equal(input.minSize, 1024);
+  assert.equal(input.maxSize, 10 * 1024 ** 2);
+  assert.equal(input.minSizeText, "1kb");
+  assert.throws(
+    () => parseArgs({ minSize: "10mb", maxSize: "1kb" }, normalizeConfig({}), root, NOW),
+    /minSize is larger than maxSize/u,
+  );
+});
+
+test("parseArgs：pathPattern 校验正则；useDefaultExcludes 缺省 true", () => {
+  const root = makeTree({ "a.md": "x" });
+  const config = normalizeConfig({});
+  assert.equal(parseArgs({}, config, root, NOW).useDefaultExcludes, true);
+  assert.equal(parseArgs({ useDefaultExcludes: false }, config, root, NOW).useDefaultExcludes, false);
+  assert.equal(parseArgs({ pathPattern: "^src/" }, config, root, NOW).pathPattern, "^src/");
+  assert.throws(() => parseArgs({ pathPattern: "(" }, config, root, NOW), /pathPattern is not a valid regular expression/u);
+  assert.throws(() => parseArgs({ pathPattern: "" }, config, root, NOW), /pathPattern must be a non-empty string/u);
 });
 
 test("parseArgs：maxResults 越界钳制到 [1, 配置上限]，不报错", () => {

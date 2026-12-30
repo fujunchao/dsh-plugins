@@ -1,6 +1,6 @@
 {
   "name": "dsh-fast-search",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "快速文件检索（模型工具）：按 glob、修改时间与内容模式在大型目录树里秒级找文件，默认跳过 node_modules 等目录。",
   "keywords": [
     "dsh",

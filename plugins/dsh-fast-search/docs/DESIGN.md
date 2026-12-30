@@ -82,3 +82,16 @@ Search root: /path/to/repo  [include=*.md, *.json; modifiedAfter=2026-12-27; exc
 - **只做纯 Node 实现**：可移植但慢一个量级（AppData 27 秒 vs rg 8.5 秒）；只做 rg 实现则 CI 无法测试、没有 DSH 的环境不可用。所以做成 rg 主路径 + Node 回退。
 - **并入 `dsh-session-lens` / `dsh-web-search-multi`**：数据域不同（本地文件 vs 会话历史 vs 联网），会让原插件的定位失真。
 - **用 `tools/pre-execute` 拦 pwsh 的递归扫描**：作为二期硬保险可考虑，先不做，避免误伤合法命令。
+
+## 0.2.0 补齐的缺口（2026-12-30）
+
+0.1.0 上线后评估"完整度"时列出的四个小缺口，用户确认先补这些、暂不接 Everything：
+
+1. **`minSize` / `maxSize`**：`stat` 时顺手就能比，不需要额外 I/O；支持 `"500kb"`、`"10mb"`、`"1gb"`（1024 进制，纯数字按字节）。`minSize > maxSize` 直接报错。
+2. **`pathPattern`**：对"相对搜索根、`/` 分隔"的路径做正则；在 `stat` 之前过滤（不白 stat 被排除的文件）。`ignoreCase` 同时作用于 `pattern` 与 `pathPattern`。实现上不依赖 ripgrep（rg 的 `-g` 只能 glob），在 Node 侧统一过滤，所以 rg 后端与 Node 回退行为一致。
+3. **`useDefaultExcludes`**（默认 `true`）：设 `false` 时不再套用 `config.defaultExcludes`，只保留显式 `exclude`。这样单次调用就能搜进 `node_modules`/`dist`，不用改配置。
+4. **`paths`**：一次调用可给多个搜索根（`path` 缺省仍包含会话工作目录）；结果按 mtime 合并排序，多根时展示绝对路径（相对路径在多个根之间会有歧义），单根时保持原来的相对路径。
+
+配套：工具描述与系统提示词同步更新；新增 9 个单测（大小过滤、路径正则、默认排除开关、多根、`parseSize`、`paths`、schema 新参数、rg 后端新过滤一致性等）。
+
+**Everything 未接入**：本机 Everything 1.4.1.1032 在跑（4 个 NTFS 卷、IPC 开、HTTP 关、无 es.exe）。它擅长全盘按名称/路径/大小/修改时间秒查，但不索引内容；评估结论是"值得接，但定位为补全"。用户决定先用几天 `find_files` 看效果，暂不接——所以本版本仍无全盘索引，整盘范围会撞 20 秒预算返回部分结果。

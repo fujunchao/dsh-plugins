@@ -57,6 +57,9 @@ test("工具 schema：对象根且封闭，maxResults 上限来自配置，注�
   assert.deepEqual(tool.output.render(undefined, "x"), [{ type: "text", text: "x" }]);
   assert.ok(tool.description.includes("Get-ChildItem"), tool.description);
   assert.ok(tool.description.includes("modifiedAfter"), tool.description);
+  for (const name of ["path", "paths", "include", "exclude", "useDefaultExcludes", "modifiedAfter", "modifiedBefore", "minSize", "maxSize", "pathPattern", "pattern", "literal", "ignoreCase", "maxResults"]) {
+    assert.ok(tool.parameters.properties[name] !== undefined, `missing parameter ${name}`);
+  }
 });
 
 test("端到端：默认路径取会话工作目录，输出含相对路径与过滤条件", async () => {
@@ -85,6 +88,28 @@ test("端到端：默认路径取会话工作目录，输出含相对路径与�
   );
   assert.ok(withPattern.includes("matching line(s)"), withPattern);
   assert.ok(withPattern.includes("L1: "), withPattern);
+});
+
+test("端到端：新过滤参数（minSize/pathPattern/useDefaultExcludes/paths）经注册工具可用", async () => {
+  const root = makeTree({
+    "src/big.ts": { content: "x".repeat(3000), mtime: new Date(2026, 11, 29).getTime() },
+    "src/small.ts": { content: "x", mtime: new Date(2026, 11, 29).getTime() },
+    "node_modules/pkg/a.ts": { content: "x".repeat(3000), mtime: new Date(2026, 11, 29).getTime() },
+    "docs/c.md": { content: "x".repeat(3000), mtime: new Date(2026, 11, 29).getTime() },
+  });
+  const other = makeTree({ "extra/d.ts": { content: "x".repeat(3000), mtime: new Date(2026, 11, 29).getTime() } });
+  const { ctx, tools } = createPluginContext();
+  apply(ctx, {});
+  const exec = { agent: { session: { header: { cwd: root } } } };
+
+  const sized = await tools.get("find_files").execute({ include: ["*.ts"], minSize: "1kb", pathPattern: "^src/", useDefaultExcludes: false }, exec);
+  assert.ok(sized.includes(rel("src", "big.ts")), sized);
+  assert.ok(!sized.includes(rel("src", "small.ts")), sized);
+  assert.ok(!sized.includes(rel("node_modules", "pkg", "a.ts")), sized);
+
+  const multi = await tools.get("find_files").execute({ paths: [other], include: ["*.ts", "*.md"], modifiedAfter: "2026-12-28" }, exec);
+  assert.ok(multi.includes(path.join(other, "extra", "d.ts")), multi);
+  assert.ok(multi.includes("Search roots: "), multi);
 });
 
 test("workingDirectory 服务优先于会话头里的 cwd", async () => {

@@ -22,23 +22,25 @@ const TREE = {
 };
 
 /**
- * 跑一次检索（可指定后端）。
+ * 在指定根下跑一次检索（可指定后端）。
+ * @param {string} root 搜索根。
  * @param {object} args 工具参数。
  * @param {{rgPath: string | null}} backend 后端选择。
  * @returns {Promise<object>} 结果。
  */
-async function run(args, backend = { rgPath: null }) {
+async function runIn(root, args, backend = { rgPath: null }) {
   const config = normalizeConfig({});
-  const input = parseArgs(args, config, TREE_ROOT, NOW);
+  const input = parseArgs(args, config, root, NOW);
   return searchFiles(input, config, { rgPath: backend.rgPath, allowPath: false, now: NOW });
 }
 
 const TREE_ROOT = makeTree(TREE);
+const run = (args, backend) => runIn(TREE_ROOT, args, backend);
 
 test("无 pattern：include + modifiedAfter 过滤，按 mtime 倒序，默认排除 node_modules", async () => {
   const result = await run({ include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27" });
   assert.equal(result.backend, "node");
-  assert.deepEqual(result.files.map((file) => file.rel), [rel("src", "d.txt"), rel("src", "c.json"), rel("notes", "a.md")]);
+  assert.deepEqual(result.files.map((file) => file.path), [rel("src", "d.txt"), rel("src", "c.json"), rel("notes", "a.md")]);
   assert.equal(result.eligible, 3);
   assert.equal(result.truncated, false);
   assert.equal(result.timedOut, false);
@@ -50,9 +52,9 @@ test("无 pattern：include + modifiedAfter 过滤，按 mtime 倒序，默认�
 
 test("modifiedBefore 生效；exclude 追加排除", async () => {
   const before = await run({ include: ["*.md"], modifiedAfter: "2026-12-25", modifiedBefore: "2026-12-29" });
-  assert.deepEqual(before.files.map((file) => file.rel), [rel("notes", "a.md")]);
+  assert.deepEqual(before.files.map((file) => file.path), [rel("notes", "a.md")]);
   const excluded = await run({ include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27", exclude: ["src"] });
-  assert.deepEqual(excluded.files.map((file) => file.rel), [rel("notes", "a.md")]);
+  assert.deepEqual(excluded.files.map((file) => file.path), [rel("notes", "a.md")]);
 });
 
 test("maxResults 截断并注明；无命中时给提示", async () => {
@@ -70,7 +72,7 @@ test("maxResults 截断并注明；无命中时给提示", async () => {
 
 test("pattern：只搜时间过滤后的文件，命中行带行号，按 mtime 倒序分组", async () => {
   const result = await run({ include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27", pattern: "不好用" });
-  assert.deepEqual(result.matches.map((match) => [match.rel, match.line]), [
+  assert.deepEqual(result.matches.map((match) => [match.path, match.line]), [
     [rel("src", "c.json"), 1],
     [rel("notes", "a.md"), 2],
   ]);
@@ -84,7 +86,7 @@ test("pattern：literal 与 ignoreCase", async () => {
   const literal = await run({ include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27", pattern: "不好用", literal: true });
   assert.equal(literal.matches.length, 2);
   const insensitive = await run({ include: ["*.txt"], pattern: "BAD", literal: true, ignoreCase: true });
-  assert.deepEqual(insensitive.matches.map((match) => match.rel), [rel("src", "d.txt")]);
+  assert.deepEqual(insensitive.matches.map((match) => match.path), [rel("src", "d.txt")]);
   const sensitive = await run({ include: ["*.txt"], pattern: "BAD", literal: true });
   assert.equal(sensitive.matches.length, 0);
   assert.ok(formatResult(sensitive).includes("No matching lines."));
@@ -97,13 +99,65 @@ test("pattern：命中数到 maxResults 即停并标截断", async () => {
   assert.ok(formatResult(result).includes("Showing the first 1 matching lines"), formatResult(result));
 });
 
+test("minSize / maxSize 按字节过滤（支持 kb/mb 写法）", async () => {
+  const root = makeTree({
+    "small.txt": "x".repeat(100),
+    "mid.txt": "x".repeat(2000),
+    "big.txt": "x".repeat(50_000),
+  });
+  const min = await runIn(root, { include: ["*.txt"], minSize: "1kb" });
+  assert.deepEqual(min.files.map((file) => file.path).sort(), ["big.txt", "mid.txt"]);
+  const max = await runIn(root, { include: ["*.txt"], maxSize: "10kb" });
+  assert.deepEqual(max.files.map((file) => file.path).sort(), ["mid.txt", "small.txt"]);
+  const both = await runIn(root, { include: ["*.txt"], minSize: "1kb", maxSize: "10kb" });
+  assert.deepEqual(both.files.map((file) => file.path), ["mid.txt"]);
+  const text = formatResult(both);
+  assert.ok(text.includes("minSize=1kb"), text);
+  assert.ok(text.includes("maxSize=10kb"), text);
+});
+
+test("pathPattern 按 / 分隔的相对路径做正则匹配，ignoreCase 同时作用于它", async () => {
+  const matched = await run({ include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27", pathPattern: "^src/.*\\.(json|txt)$" });
+  assert.deepEqual(matched.files.map((file) => file.path), [rel("src", "d.txt"), rel("src", "c.json")]);
+  const insensitive = await run({ include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27", pathPattern: "^SRC/" , ignoreCase: true });
+  assert.deepEqual(insensitive.files.map((file) => file.path), [rel("src", "d.txt"), rel("src", "c.json")]);
+  const withContent = await run({ include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27", pathPattern: "^src/", pattern: "不好用" });
+  assert.deepEqual(withContent.matches.map((match) => match.path), [rel("src", "c.json")]);
+  assert.ok(formatResult(withContent).includes("pathPattern=^src/"), formatResult(withContent));
+});
+
+test("useDefaultExcludes=false 时可搜进 node_modules；显式 exclude 仍生效", async () => {
+  const included = await run({ include: ["*.md"], modifiedAfter: "2026-12-27", useDefaultExcludes: false });
+  assert.deepEqual(included.files.map((file) => file.path), [rel("node_modules", "pkg", "README.md"), rel("notes", "a.md")]);
+  const explicit = await run({ include: ["*.md"], modifiedAfter: "2026-12-27", useDefaultExcludes: false, exclude: ["node_modules"] });
+  assert.deepEqual(explicit.files.map((file) => file.path), [rel("notes", "a.md")]);
+});
+
+test("paths：多个搜索根合并、展示绝对路径", async () => {
+  const other = makeTree({ "other/x.md": { content: "不好用", mtime: t(29, 12) } });
+  const result = await runIn(TREE_ROOT, { paths: [other], include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27" });
+  assert.deepEqual(result.roots, [TREE_ROOT, other]);
+  const shown = result.files.map((file) => file.path);
+  assert.ok(shown.includes(path.join(other, "other", "x.md")), JSON.stringify(shown));
+  assert.ok(shown.includes(path.join(TREE_ROOT, "notes", "a.md")), JSON.stringify(shown));
+  assert.ok(shown.every((item) => path.isAbsolute(item)), JSON.stringify(shown));
+  const text = formatResult(result);
+  assert.ok(text.includes("Search roots: "), text);
+
+  const withPattern = await runIn(TREE_ROOT, { paths: [other], include: ["*.md"], modifiedAfter: "2026-12-27", pattern: "不好用" });
+  assert.deepEqual(withPattern.matches.map((match) => match.path), [path.join(other, "other", "x.md"), path.join(TREE_ROOT, "notes", "a.md")]);
+});
+
 test("formatResult：超时/中止/候选上限都写进脚注", () => {
   const result = {
-    root: "D:\\work\\proj",
+    roots: ["D:\\work\\proj"],
     include: [],
     exclude: ["node_modules"],
     modifiedAfterText: undefined,
     modifiedBeforeText: undefined,
+    pathPattern: undefined,
+    minSizeText: undefined,
+    maxSizeText: undefined,
     pattern: undefined,
     literal: false,
     ignoreCase: false,
@@ -126,21 +180,32 @@ test("formatResult：超时/中止/候选上限都写进脚注", () => {
   assert.ok(text.includes("Candidate enumeration hit the file cap"), text);
 });
 
-test("rg 后端（本机有 DSH 自带 rg 时）：结果与 Node 回退一致", async (t) => {
+test("rg 后端（本机有 DSH 自带 rg 时）：结果与 Node 回退一致（含新过滤与多根）", async (tc) => {
   const rgPath = await localRgPath();
   if (rgPath === null) {
-    t.skip("本机没有可用的 DSH 自带 ripgrep（CI 环境走 Node 回退即可）");
+    tc.skip("本机没有可用的 DSH 自带 ripgrep（CI 环境走 Node 回退即可）");
     return;
   }
   const nodeResult = await run({ include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27", pattern: "不好用" });
   const rgResult = await run({ include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27", pattern: "不好用" }, { rgPath });
   assert.equal(rgResult.backend, "rg");
-  assert.deepEqual(rgResult.matches.map((match) => [match.rel, match.line]), nodeResult.matches.map((match) => [match.rel, match.line]));
+  assert.deepEqual(rgResult.matches.map((match) => [match.path, match.line]), nodeResult.matches.map((match) => [match.path, match.line]));
   assert.equal(rgResult.eligible, nodeResult.eligible);
   assert.equal(rgResult.candidates, nodeResult.candidates);
 
   const files = await run({ include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27" }, { rgPath });
-  assert.deepEqual(files.files.map((file) => file.rel), [rel("src", "d.txt"), rel("src", "c.json"), rel("notes", "a.md")]);
+  assert.deepEqual(files.files.map((file) => file.path), [rel("src", "d.txt"), rel("src", "c.json"), rel("notes", "a.md")]);
   const literal = await run({ include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27", pattern: "不好用", literal: true }, { rgPath });
   assert.equal(literal.matches.length, 2);
+
+  const filterArgs = { include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27", pathPattern: "^src/", minSize: "10b" };
+  const nodeFiltered = await run(filterArgs);
+  const rgFiltered = await run(filterArgs, { rgPath });
+  assert.deepEqual(rgFiltered.files.map((file) => file.path), nodeFiltered.files.map((file) => file.path));
+
+  const other = makeTree({ "other/x.md": { content: "不好用", mtime: t(29, 12) } });
+  const multiArgs = { paths: [other], include: ["*.md", "*.json", "*.txt"], modifiedAfter: "2026-12-27" };
+  const nodeMulti = await runIn(TREE_ROOT, multiArgs);
+  const rgMulti = await runIn(TREE_ROOT, multiArgs, { rgPath });
+  assert.deepEqual(rgMulti.files.map((file) => file.path), nodeMulti.files.map((file) => file.path));
 });

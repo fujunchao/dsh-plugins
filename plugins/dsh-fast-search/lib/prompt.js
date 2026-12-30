@@ -10,9 +10,10 @@
 
 export const PROMPT_TEXT =
   "find_files searches the local filesystem fast: glob include/exclude, modifiedAfter/modifiedBefore " +
-  "(ISO date/time or relative like \"-20m\", \"-7d\") and an optional content pattern; it returns newest-first " +
-  "relative paths with mtimes, and matching lines with line numbers when pattern is given. It skips " +
-  "node_modules, .git, dist, build and other default excludes, and stops at its own time budget with partial " +
-  "results. Use find_files (or grep/glob) for repo-wide or large-directory searches — especially \"files changed " +
-  "since X\" — instead of pwsh Get-ChildItem -Recurse / Select-String, which enumerates every file first and can " +
-  "run for minutes on trees that contain node_modules.";
+  "(ISO date/time or relative like \"-20m\", \"-7d\"), minSize/maxSize (\"10mb\"), pathPattern (regex on the " +
+  "root-relative path with \"/\" separators), several roots via paths, and an optional content pattern; it returns " +
+  "newest-first relative paths with mtimes, and matching lines with line numbers when pattern is given. It skips " +
+  "node_modules, .git, dist, build and other default excludes (useDefaultExcludes=false to search inside them), and " +
+  "stops at its own time budget with partial results. Use find_files (or grep/glob) for repo-wide or large-directory " +
+  "searches — especially \"files changed since X\" — instead of pwsh Get-ChildItem -Recurse / Select-String, which " +
+  "enumerates every file first and can run for minutes on trees that contain node_modules.";

@@ -32,8 +32,12 @@ export function formatResult(result) {
   if (result.include.length > 0) filters.push(`include=${result.include.join(", ")}`);
   if (result.modifiedAfterText !== undefined) filters.push(`modifiedAfter=${result.modifiedAfterText}`);
   if (result.modifiedBeforeText !== undefined) filters.push(`modifiedBefore=${result.modifiedBeforeText}`);
+  if (result.pathPattern !== undefined) filters.push(`pathPattern=${result.pathPattern}`);
+  if (result.minSizeText !== undefined) filters.push(`minSize=${result.minSizeText}`);
+  if (result.maxSizeText !== undefined) filters.push(`maxSize=${result.maxSizeText}`);
   if (result.exclude.length > 0) filters.push(`exclude=${result.exclude.join(", ")}`);
-  lines.push(`Search root: ${result.root}${filters.length > 0 ? `  [${filters.join("; ")}]` : ""}`);
+  const rootLabel = result.roots.length > 1 ? "Search roots" : "Search root";
+  lines.push(`${rootLabel}: ${result.roots.join("; ")}${filters.length > 0 ? `  [${filters.join("; ")}]` : ""}`);
 
   const backendNote = result.backend === "rg" ? "ripgrep" : "node walker (ripgrep not found)";
   const elapsed = (result.elapsedMs / 1000).toFixed(2);
@@ -55,18 +59,18 @@ export function formatResult(result) {
       lines.push("No matching files.");
     } else {
       lines.push("");
-      for (const file of result.files) lines.push(`${formatTime(file.mtimeMs)}  ${file.rel}`);
+      for (const file of result.files) lines.push(`${formatTime(file.mtimeMs)}  ${file.path}`);
     }
   } else if (result.matches.length === 0) {
     lines.push("");
     lines.push("No matching lines.");
   } else {
     lines.push("");
-    let lastRel = undefined;
+    let lastPath = undefined;
     for (const match of result.matches) {
-      if (match.rel !== lastRel) {
-        lines.push(`${formatTime(match.mtimeMs)}  ${match.rel}`);
-        lastRel = match.rel;
+      if (match.path !== lastPath) {
+        lines.push(`${formatTime(match.mtimeMs)}  ${match.path}`);
+        lastPath = match.path;
       }
       lines.push(`  L${match.line}: ${match.text}`);
     }
@@ -91,7 +95,7 @@ export function formatResult(result) {
     notes.push("Candidate enumeration hit the file cap; narrow path/include/exclude to see everything.");
   }
   if (result.pattern === undefined && result.files.length === 0 && !result.timedOut && !result.aborted) {
-    notes.push("Relax include/modifiedAfter/modifiedBefore, or check path.");
+    notes.push("Relax include/modifiedAfter/modifiedBefore/pathPattern/minSize/maxSize, or check path.");
   }
   if (notes.length > 0) {
     lines.push("");
