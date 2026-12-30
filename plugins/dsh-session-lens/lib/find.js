@@ -10,7 +10,7 @@
  * @module dsh-session-lens/find
  */
 
-import { CODES, LensError, integerIn } from "./errors.js";
+import { CODES, LensError, clampedInt } from "./errors.js";
 import { resolveCaller, sessionRef } from "./caller.js";
 import { readTitles } from "./projects.js";
 import { stepOfSeq, stepStartSeqs, stepLabel } from "./steps.js";
@@ -85,7 +85,13 @@ export async function executeFind(ctx, config, args, exec) {
     );
   }
   const includeSubagents = typeof args?.include_subagents === "boolean" ? args.include_subagents : config.includeSubagentsDefault;
-  const limit = args?.limit === undefined ? config.maxFindResults : integerIn(args.limit, 1, config.maxFindResults, "limit");
+  // limit 越界按最近边界钳制而不是报错：模型多要几条不代表调用有错（见 errors.js clampedInt）。
+  const requestedLimit = args?.limit;
+  const limit = requestedLimit === undefined ? config.maxFindResults : clampedInt(requestedLimit, 1, config.maxFindResults, "limit");
+  const limitNote =
+    requestedLimit !== undefined && Math.trunc(requestedLimit) !== limit
+      ? `（limit ${Math.trunc(requestedLimit)} 超出允许范围 1–${config.maxFindResults}，已按 ${limit} 处理）`
+      : "";
   const includeSecrets = args?.include_secrets === true;
   const redacted = config.redactSecrets && !includeSecrets;
 
@@ -120,7 +126,8 @@ export async function executeFind(ctx, config, args, exec) {
       includeSubagents ? "" : "子代理里可能才有答案：加 include_subagents: true",
       "换个更短的词（字面匹配，不是语义搜索）",
     ].filter((hint) => hint !== "");
-    return [`没有命中（${scopeNote} · ${subagentNote}）。可尝试：`, ...hints.map((hint) => `- ${hint}`)].join("\n");
+    const output = [`没有命中（${scopeNote} · ${subagentNote}）。可尝试：`, ...hints.map((hint) => `- ${hint}`)].join("\n");
+    return limitNote === "" ? output : `${output}\n${limitNote}`;
   }
 
   const titles = await readTitles(ctx, kept, signal);
@@ -135,6 +142,7 @@ export async function executeFind(ctx, config, args, exec) {
   }
   lines.push("");
   lines.push('读正文：session_read(session_id="…", from=<步号>, to=<步号>)');
+  if (limitNote !== "") lines.push(limitNote);
   const output = lines.join("\n");
   return redacted ? redactSecrets(output) : output;
 }

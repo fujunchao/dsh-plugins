@@ -1708,12 +1708,24 @@ export function createMemoryStore(options) {
     const type = MEMORY_TYPES.includes(input.type) ? input.type : undefined;
     const project = typeof input.project === 'string' && input.project.trim() ? input.project.trim() : undefined;
     const status = MEMORY_STATUSES.includes(input.status) ? input.status : undefined;
+    // v13（2026-12-30）：按主题过滤——「某主题下记了什么」不再靠正文碰运气。
+    // 主题名按 canonicalTopic 归一（大小写/空格/下划线/连字符不敏感），与面板列表同一套口径。
+    const topic = typeof input.topic === 'string' && input.topic.trim() ? input.topic.trim().slice(0, MEMORY_LIMITS.maxQueryChars) : undefined;
+    const topicId = typeof input.topicId === 'string' && input.topicId.trim() ? input.topicId.trim() : undefined;
+    const acceptsTopic = entry => {
+      if (topicId) return memoryTopicId(entry) === topicId || (!entry.topicId && topic !== undefined && canonicalTopic(entry.topic) === canonicalTopic(topic));
+      if (topic !== undefined) return canonicalTopic(entry.topic) === canonicalTopic(topic);
+      return true;
+    };
     const accepts = entry => (!status ? ['active', 'candidate'].includes(entry.status) : entry.status === status) &&
-      (!type || entry.type === type) && (!project || entry.project === project) &&
+      (!type || entry.type === type) && (!project || entry.project === project) && acceptsTopic(entry) &&
       (!input.scope || applicableMemory(entry, input.scope)) && (!input.trusted || trusted(entry)) && (!input.currentOnly || !assessMemory(entry, now()).reviewRequired);
     // v9：整句中文按二元组展开（见 queryTokens）；极短查询仍按原样做内存匹配。
     let tokens = queryTokens(needle);
     if (!tokens.length && needle) tokens = [needle.toLowerCase()];
+    // v13：多关键词（带空格）也按相关度排。之前只有整句中文展开才按 rank，像
+    // 「记忆体 不好用 抱怨 问题」这种查询在 OR 放宽后按时间排，最对题的条目被埋到第 20 位（2026-12-30 实测）。
+    const multiKeyword = needle.split(/\s+/u).filter(Boolean).length >= 2 && tokens.length >= 2;
     const candidates = pendingEntries().filter(accepts);
     const matches = (entry, relaxed = false) => {
       const text = readableMemory(entry.body || entry.markdown || entry.content || entry.statement).toLowerCase();
@@ -1728,15 +1740,15 @@ export function createMemoryStore(options) {
         // 多取一条：用来判断「结果是否被 limit 截断」（v8 之前 complete 硬编码为 true）。
         // 多取一条用于判断截断：上限放行 +1，否则 limit=25 时 complete 永远是 true（假完整）。
         const probeLimit = Math.min(MEMORY_LIMITS.maxSearchLimit + 1, limit + 1);
-        const base = { box: notebook, type, project, status, limit: probeLimit, scope: input.scope, trusted: input.trusted };
+        const base = { box: notebook, type, project, status, limit: probeLimit, scope: input.scope, trusted: input.trusted, topic, topicId };
         const expression = ftsExpression(needle);
         if (!needle) rows = await query(buildFilterStatement(base), requestOptions);
         else if (expression) {
           try {
-            // 只有「整句展开」的查询才按 rank（相关度）排：短关键词保持 v8 的「当前项目 + 时间」，
+            // 整句展开或多关键词按 rank（相关度）排；单个短关键词保持 v8 的「当前项目 + 时间」，
             // 免得把一个用户已经习惯的「面板」查询的最对题条目从第 2 位排到第 8 位（2026-11-19 实测）。
             // FTS5 的 rank 越小越相关，同分取新。
-            const ranked = queryExpanded(needle);
+            const ranked = queryExpanded(needle) || multiKeyword;
             source = 'fts'; rows = await query(buildFtsSearchStatement({ ...base, expression, ranked }), requestOptions);
             const relaxed = ftsExpression(needle, 'or');
             if (!rows.length && !fresh.length && relaxed !== expression) {
@@ -1757,11 +1769,34 @@ export function createMemoryStore(options) {
       const entry = cached ?? { ...row, body: readableMemory(row.markdown || row.content), status: row.status ?? 'active', fresh: false };
       if (!merged.has(row.id) && accepts(entry)) merged.set(row.id, searchView(entry));
     }
+    // v13：查询词本身就是某个主题名（如「记忆系统-体验问题」）时，先把该主题下的条目置顶——
+    // 主题名只存在于属性里，正文未必出现，单靠 FTS 会漏或排在后面。
+    let topicHits = [];
+    if (needle && topic === undefined && topicId === undefined && /[-_]/u.test(needle) && !/\s/u.test(needle)) {
+      try {
+        const notebook = await resolveNotebook(requestOptions);
+        if (notebook) {
+          const topicRows = await query(buildFilterStatement({ box: notebook, type, project, status, limit: Math.min(MEMORY_LIMITS.maxSearchLimit + 1, limit + 1), scope: input.scope, trusted: input.trusted, topic: needle }), requestOptions);
+          for (const row of topicRows) {
+            const cached = externalEntries.get(row.id) ?? ring.find(entry => entry.id === row.id) ?? pendingStates.get(row.id);
+            const entry = cached ?? { ...row, body: readableMemory(row.markdown || row.content), status: row.status ?? 'active', fresh: false };
+            if (accepts(entry)) topicHits.push(searchView(entry));
+          }
+        }
+      } catch { topicHits = []; }
+    }
     // FTS 命中保持 SQL 的 rank 顺序（相关度优先）；浏览/ LIKE 兜底才按「当前项目 + 时间」重排。
-    const ordered = (source === 'fts' || source === 'fts-or') && queryExpanded(needle)
+    const ordered = (source === 'fts' || source === 'fts-or') && (queryExpanded(needle) || multiKeyword)
       ? [...merged.values()]
       : [...merged.values()].sort(compareEntries(input.scope));
-    return { ok: true, value: { results: ordered.slice(0, limit), source, availability, complete: ordered.length <= limit } };
+    const seenIds = new Set();
+    const combined = [];
+    for (const item of [...topicHits, ...ordered]) {
+      if (seenIds.has(item.id)) continue;
+      seenIds.add(item.id);
+      combined.push(item);
+    }
+    return { ok: true, value: { results: combined.slice(0, limit), source, availability, complete: combined.length <= limit } };
   }
 
   /**
@@ -2901,5 +2936,3 @@ export function createMemoryStore(options) {
     peekBox: () => box,
   };
 }
-
-

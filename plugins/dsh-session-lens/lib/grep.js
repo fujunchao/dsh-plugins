@@ -14,7 +14,7 @@
  * @module dsh-session-lens/grep
  */
 
-import { CODES, LensError, integerIn } from "./errors.js";
+import { CODES, LensError, clampedInt } from "./errors.js";
 import { parseSessionId, resolveCaller, sessionRef } from "./caller.js";
 import { stepOfSeq, stepStartSeqs, stepLabel } from "./steps.js";
 import { collapse, formatTime } from "./render.js";
@@ -148,7 +148,13 @@ export async function executeGrep(ctx, config, args, exec) {
 
   const includeSecrets = args?.include_secrets === true;
   const redacted = config.redactSecrets && !includeSecrets;
-  const limit = args?.limit === undefined ? config.maxGrepResults : integerIn(args.limit, 1, config.maxGrepResults, "limit");
+  // limit 越界按最近边界钳制而不是报错：模型多要几条不代表调用有错（见 errors.js clampedInt）。
+  const requestedLimit = args?.limit;
+  const limit = requestedLimit === undefined ? config.maxGrepResults : clampedInt(requestedLimit, 1, config.maxGrepResults, "limit");
+  const limitNote =
+    requestedLimit !== undefined && Math.trunc(requestedLimit) !== limit
+      ? `（limit ${Math.trunc(requestedLimit)} 超出允许范围 1–${config.maxGrepResults}，已按 ${limit} 处理）`
+      : "";
   const filters = buildGrepFilters(query, args);
   const scope = args?.scope === "all" ? "all" : args?.scope === "workspace" ? "workspace" : "session";
 
@@ -156,13 +162,20 @@ export async function executeGrep(ctx, config, args, exec) {
     const targetId = args?.session_id === undefined ? caller.id : parseSessionId(args.session_id);
     const { hits, total } = await grepOneSession(ctx, config, targetId, filters, limit);
     if (hits.length === 0) {
-      return [
+      const lines = [
         `字面检索没有命中（会话 ${targetId}，共扫 ${total === 0 ? "0" : total} 条）。`,
         "- 换更短的词，或只留中文/英文的一段连续字符",
         '- 要跨会话找，用 scope: "workspace" 或 scope: "all"',
-      ].join("\n");
+      ];
+      if (limitNote !== "") lines.push(limitNote);
+      return lines.join("\n");
     }
-    const lines = [`字面命中 ${hits.length} 条（会话 ${targetId}，共 ${total} 条）`];
+    const truncated = total > hits.length;
+    const lines = [
+      truncated
+        ? `字面命中 ${total} 条（会话 ${targetId}，展示前 ${hits.length} 条）`
+        : `字面命中 ${hits.length} 条（会话 ${targetId}，共 ${total} 条）`,
+    ];
     for (const hit of hits) {
       const { document } = hit;
       lines.push(
@@ -170,6 +183,16 @@ export async function executeGrep(ctx, config, args, exec) {
       );
       lines.push(`  "${hit.snippet}"`);
     }
+    if (truncated) {
+      lines.push(
+        `（还有 ${total - hits.length} 条命中未展示：${
+          limit >= config.maxGrepResults
+            ? `已达单次上限 ${limit}，请缩小 type/surface 过滤或改用更短的词`
+            : `调大 limit（上限 ${config.maxGrepResults}）或缩小过滤`
+        }）`,
+      );
+    }
+    if (limitNote !== "") lines.push(limitNote);
     lines.push("");
     lines.push(`读上下文：session_read(session_id="${targetId}", mode="surface") 或按步号读`);
     const output = lines.join("\n");
@@ -188,9 +211,18 @@ export async function executeGrep(ctx, config, args, exec) {
   const ordered = [...inScope].sort(
     (left, right) => (right.header.createdAt ?? 0) - (left.header.createdAt ?? 0),
   );
+  // 跨会话翻页：offset 是跳过的会话数（按最近创建排序），用来继续往更早的会话翻。
+  const requestedOffset = args?.offset;
+  const offset = requestedOffset === undefined ? 0 : clampedInt(requestedOffset, 0, Number.MAX_SAFE_INTEGER, "offset");
+  const offsetNote =
+    requestedOffset !== undefined && Math.trunc(requestedOffset) !== offset
+      ? `（offset ${Math.trunc(requestedOffset)} 不能为负，已按 ${offset} 处理）`
+      : "";
+  const totalSessions = ordered.length;
+  const start = Math.min(offset, totalSessions);
   const budget = config.maxGrepScanSessions;
-  const scanned = ordered.slice(0, budget);
-  const unscanned = ordered.length - scanned.length;
+  const scanned = ordered.slice(start, start + budget);
+  const unscanned = totalSessions - start - scanned.length;
 
   const results = await settlePool(scanned, 4, async (record) => {
     const documents = await ctx.sessionQuery.filterEvents(record.header.id, filters);
@@ -222,17 +254,32 @@ export async function executeGrep(ctx, config, args, exec) {
 
   const scopeNote = scope === "all" ? "全部项目" : `工作区 ${caller.cwd}`;
   const coverage =
-    unscanned === 0
-      ? `已扫完全部 ${scanned.length} 个会话`
-      : `扫描最近 ${scanned.length} / ${ordered.length} 个会话（还有 ${unscanned} 个更早的未扫）`;
+    totalSessions === 0
+      ? "没有可检索的会话"
+      : scanned.length === 0
+        ? `offset ${offset} 已越过全部 ${totalSessions} 个会话，本次没有可扫的会话`
+        : start === 0 && unscanned === 0
+          ? `已扫完全部 ${totalSessions} 个会话`
+          : unscanned === 0
+            ? `扫描第 ${start + 1}–${start + scanned.length} 个 / 共 ${totalSessions} 个会话（已扫到最早）`
+            : `扫描第 ${start + 1}–${start + scanned.length} 个 / 共 ${totalSessions} 个会话（还有 ${unscanned} 个更早的未扫）`;
+  const nextOffset = start + scanned.length;
 
   if (matched.length === 0) {
     const hints = [
       "字面匹配，换更短的词或去掉多余空格再试",
-      unscanned === 0 ? "" : `把 maxGrepScanSessions 调大，或用 session_id 精确定位某个会话`,
+      scanned.length === 0 && totalSessions > 0
+        ? `offset ${offset} 已越过全部 ${totalSessions} 个会话：把 offset 调小（从 0 开始）`
+        : unscanned > 0
+          ? `更早的会话还没扫：继续翻页传 offset: ${nextOffset}（本次已扫到第 ${nextOffset} 个）`
+          : "",
+      scanned.length === 0 ? "" : "也可以用 session_id 精确定位某个会话（scope 保持默认 session）",
       "子代理会话默认不在这里统计，需要时用 session_find 加 include_subagents",
     ].filter((hint) => hint !== "");
-    return [`字面检索没有命中（${scopeNote} · ${coverage}）。可尝试：`, ...hints.map((hint) => `- ${hint}`)].join("\n");
+    const lines = [`字面检索没有命中（${scopeNote} · ${coverage}）。可尝试：`, ...hints.map((hint) => `- ${hint}`)];
+    if (limitNote !== "") lines.push(limitNote);
+    if (offsetNote !== "") lines.push(offsetNote);
+    return lines.join("\n");
   }
 
   let shown = 0;
@@ -254,8 +301,21 @@ export async function executeGrep(ctx, config, args, exec) {
     }
     shown += 1;
   }
-  if (matched.length > shown) lines.push(`\n（还有 ${matched.length - shown} 个命中会话未展示，调大 limit 或缩小范围）`);
+  if (matched.length > shown) {
+    lines.push(
+      `\n（还有 ${matched.length - shown} 个命中会话未展示：${
+        limit >= config.maxGrepResults
+          ? `已达单次展示上限 ${limit}，可缩小范围，或调大插件配置 maxGrepResults`
+          : `调大 limit（上限 ${config.maxGrepResults}）或缩小范围`
+      }）`,
+    );
+  }
+  if (unscanned > 0) {
+    lines.push(`\n（还有 ${unscanned} 个更早的会话未扫：继续翻页传 offset: ${nextOffset}）`);
+  }
   if (failed > 0) lines.push(`\n（有 ${failed} 个会话读取失败，通常是日志损坏或格式不兼容）`);
+  if (limitNote !== "") lines.push(`\n${limitNote}`);
+  if (offsetNote !== "") lines.push(`\n${offsetNote}`);
   lines.push("");
   lines.push('用 session_read(session_id="…") 读正文。');
   const output = lines.join("\n");

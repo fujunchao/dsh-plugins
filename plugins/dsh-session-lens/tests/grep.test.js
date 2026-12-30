@@ -141,9 +141,17 @@ test("空 query 被拒", async () => {
   );
 });
 
-test("limit 被收口", async () => {
+test("limit 越界按边界钳制并在结果里注明，不整次失败", async () => {
+  const output = await executeGrep(ctx, config, { query: "客户", limit: 999 }, asAlpha);
+  assert.ok(output.includes("字面命中"), output);
+  assert.ok(output.includes("limit 999"), output);
+  assert.ok(output.includes("已按 10 处理"), output);
+  // 下界同理：0 按 1 处理
+  const low = await executeGrep(ctx, config, { query: "客户", limit: 0 }, asAlpha);
+  assert.ok(low.includes("已按 1 处理"), low);
+  // 非数字仍然报错
   await assert.rejects(
-    executeGrep(ctx, config, { query: "客户", limit: 999 }, asAlpha),
+    executeGrep(ctx, config, { query: "客户", limit: "many" }, asAlpha),
     (error) => error instanceof LensError && error.code === "SESSION_LENS_BAD_ARGS",
   );
 });
@@ -151,8 +159,49 @@ test("limit 被收口", async () => {
 test("扫描预算不足时如实报告未覆盖面", async () => {
   const capped = { ...config, maxGrepScanSessions: 1 };
   const output = await executeGrep(ctx, capped, { query: "客户", scope: "workspace" }, asAlpha);
-  assert.ok(output.includes("扫描最近 1 / 2"), output);
+  assert.ok(output.includes("扫描第 1–1 个 / 共 2 个会话"), output);
   assert.ok(output.includes("未扫"), output);
+  assert.ok(output.includes("offset: 1"), output);
+});
+
+test("offset 能接着往更早的会话翻页", async () => {
+  const capped = { ...config, maxGrepScanSessions: 1 };
+  const first = await executeGrep(ctx, capped, { query: "客户", scope: "workspace" }, asAlpha);
+  assert.ok(first.includes("alpha"), first);
+  assert.ok(!first.includes("beta"), first);
+  const second = await executeGrep(ctx, capped, { query: "客户", scope: "workspace", offset: 1 }, asAlpha);
+  assert.ok(second.includes("扫描第 2–2 个 / 共 2 个会话"), second);
+  assert.ok(second.includes("beta"), second);
+  assert.ok(!second.includes("alpha"), second);
+  assert.ok(!second.includes("未扫"), second);
+  // offset 越过全部会话时给出可执行的解释
+  const beyond = await executeGrep(ctx, capped, { query: "客户", scope: "workspace", offset: 99 }, asAlpha);
+  assert.ok(beyond.includes("已越过全部 2 个会话"), beyond);
+  assert.ok(beyond.includes("把 offset 调小"), beyond);
+});
+
+test("跨会话展示数达上限时提示指向配置而不是继续调大 limit", async () => {
+  const many = Array.from({ length: 12 }, (_, index) => ({
+    header: { id: `s${index}`, version: 4, createdAt: 5000 - index, cwd: "D:\\ws", isSeeded: false },
+    events: [
+      {
+        type: "assistant/message",
+        seq: 1,
+        time: 5001,
+        data: { message: { role: "assistant", content: [{ type: "text", text: "客户重复出现" }] } },
+      },
+    ],
+  }));
+  const manyCtx = createFixtureContext(createFixtureStore(many));
+  const output = await executeGrep(
+    manyCtx,
+    config,
+    { query: "客户", scope: "workspace", limit: 999 },
+    createExec({ id: "s0", cwd: "D:\\ws" }),
+  );
+  assert.ok(output.includes("已达单次展示上限 10"), output);
+  assert.ok(output.includes("maxGrepResults"), output);
+  assert.ok(output.includes("limit 999"), output);
 });
 
 test("敏感内容默认打码", async () => {

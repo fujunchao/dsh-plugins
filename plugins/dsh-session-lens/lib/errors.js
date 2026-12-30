@@ -64,3 +64,22 @@ export function integerIn(value, min, max, label) {
   }
   return truncated;
 }
+
+/**
+ * 把数值钳制到区间内（越界按最近的边界收口），只有非有限数字才报错。
+ *
+ * 用于 `limit` 这类「多要几条」的计数参数：模型多要几条不代表调用有错，
+ * 为它整次失败（2026-12-30 实测：`limit: 30` 直接报错、一条结果都拿不到）
+ * 比按上限截断更糟。调用方负责在输出里注明「已按 X 处理」。
+ * @param {unknown} value 模型传来的值。
+ * @param {number} min 允许的最小值。
+ * @param {number} max 允许的最大值。
+ * @param {string} label 出错时点名的参数。
+ * @returns {number} 钳制后的整数。
+ */
+export function clampedInt(value, min, max, label) {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new LensError(CODES.badArgs, `${label} must be a finite integer`);
+  }
+  return Math.min(max, Math.max(min, Math.trunc(value)));
+}

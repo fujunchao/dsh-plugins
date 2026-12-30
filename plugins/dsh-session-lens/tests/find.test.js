@@ -99,9 +99,12 @@ test("调用方自己的会话不出现在命中里", { skip: !available || dhOn
   assert.ok(!output.includes(dhSessions[0].header.id), output);
 });
 
-test("limit 被收口", { skip: !available }, async () => {
+test("limit 越界按边界钳制并注明，不整次失败", { skip: !available }, async () => {
+  const output = await executeFind(ctx, config, { query: "session", limit: 999 }, exec);
+  assert.ok(output.includes("limit 999"), output);
+  assert.ok(output.includes("已按 10 处理"), output);
   await assert.rejects(
-    executeFind(ctx, config, { query: "session", limit: 999 }, exec),
+    executeFind(ctx, config, { query: "session", limit: "many" }, exec),
     (error) => error instanceof LensError && error.code === "SESSION_LENS_BAD_ARGS",
   );
 });

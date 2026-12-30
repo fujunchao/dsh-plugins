@@ -13,7 +13,7 @@
  */
 
 import { normalizeConfig } from "./config.js";
-import { TOOLS } from "./tools.js";
+import { toolsFor } from "./tools.js";
 import { PROMPT_TEXT } from "./prompt.js";
 import { executeProjects } from "./projects.js";
 import { executeFind } from "./find.js";
@@ -56,7 +56,7 @@ export function apply(ctx, rawConfig) {
     session_read: (args, exec) => executeRead(ctx, config, args, exec),
   };
 
-  for (const spec of TOOLS) {
+  for (const spec of toolsFor(config)) {
     ctx.tools.register({
       name: spec.name,
       description: spec.description,

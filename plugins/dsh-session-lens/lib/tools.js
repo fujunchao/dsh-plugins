@@ -10,11 +10,19 @@
  * 参数 schema 手写成标准 JSON Schema（`type` / `properties` / `required` /
  * `additionalProperties` / `enum`），因为这层不导入任何 `@deepseek-ai/*` 包。
  *
+ * 计数参数（`limit`）的 `maximum` 由归一化配置注入：模型必须能从 schema 直接看出
+ * 「最多只能要 10 条」，而不是等传 30 被拒后才知道（2026-12-30 实测教训）。
+ *
  * @module dsh-session-lens/tools
  */
 
-/** @type {readonly any[]} */
-export const TOOLS = Object.freeze([
+/**
+ * 按归一化配置生成四个工具定义。
+ * @param {typeof import("./config.js").DEFAULTS} config 归一化配置。
+ * @returns {readonly any[]} 工具定义数组。
+ */
+export function toolsFor(config) {
+  return [
   {
     name: "session_projects",
     description:
@@ -70,7 +78,11 @@ export const TOOLS = Object.freeze([
         },
         limit: {
           type: "integer",
-          description: "Maximum number of sessions to return.",
+          minimum: 1,
+          maximum: config.maxFindResults,
+          description:
+            `Maximum number of sessions to return. Default ${config.maxFindResults}, allowed 1–${config.maxFindResults}; ` +
+            "values outside the range are clamped to the nearest bound (not an error).",
         },
         include_secrets: {
           type: "boolean",
@@ -109,7 +121,9 @@ export const TOOLS = Object.freeze([
           enum: ["session", "workspace", "all"],
           description:
             '"session" (default) searches one session; "workspace" scans the caller workspace\'s sessions newest-first; ' +
-            '"all" scans every project on this machine.',
+            '"all" scans every project on this machine. Cross-session scans are budgeted: at most maxGrepScanSessions ' +
+            "sessions per call, newest first; the result reports how many were scanned and how many older ones remain. " +
+            "Pass offset to continue into older sessions.",
         },
         type: {
           type: "array",
@@ -123,7 +137,20 @@ export const TOOLS = Object.freeze([
         },
         limit: {
           type: "integer",
-          description: "Maximum number of hits (session scope) or matched sessions (cross-session scope).",
+          minimum: 1,
+          maximum: config.maxGrepResults,
+          description:
+            `Maximum number of hits (session scope) or matched sessions (cross-session scope) to show. ` +
+            `Default ${config.maxGrepResults}, allowed 1–${config.maxGrepResults}; values outside the range are clamped ` +
+            "to the nearest bound (not an error).",
+        },
+        offset: {
+          type: "integer",
+          minimum: 0,
+          description:
+            "Cross-session scopes only (workspace / all): number of newest-first sessions to skip before the scan budget " +
+            "starts. Default 0. To continue into older sessions, pass the value reported by the previous result " +
+            "(offset + scanned). Ignored in session scope.",
         },
         include_secrets: {
           type: "boolean",
@@ -178,4 +205,5 @@ export const TOOLS = Object.freeze([
       additionalProperties: false,
     },
   },
-]);
+  ];
+}

@@ -2021,7 +2021,14 @@ export function searchRender(args, value) {
     return [{ type: "text", text: `本次检索未找到与「${args?.query ?? ""}」相关的记忆；不能据此认定从未记录。` }];
   }
   const lines = [`命中 ${results.length} 条记忆：`];
-  if (value.complete === false) lines.push(`结果被截断：只列出前 ${results.length} 条${value.warning ? `（${value.warning}）` : ""}；可以缩小范围或传更大的 limit。`);
+  if (value.complete === false) {
+    // v13：limit 上限就是 25，截断时再让模型「传更大的 limit」只会白跑一轮（2026-12-30 实测）。
+    const capped = results.length >= MEMORY_LIMITS.maxSearchLimit;
+    const advice = capped
+      ? `已达单次上限 ${MEMORY_LIMITS.maxSearchLimit}，请缩小范围或加 type/project/status/topic 过滤`
+      : `可以缩小范围或传更大的 limit（最多 ${MEMORY_LIMITS.maxSearchLimit}）`;
+    lines.push(`结果被截断：只列出前 ${results.length} 条${value.warning ? `（${value.warning}）` : ""}；${advice}。`);
+  }
   for (const entry of results) {
     const id = typeof entry.id === "string" ? entry.id : "";
     if (id === "") {
@@ -2410,7 +2417,8 @@ export function apply(ctx, config) {
             "在长期记忆体里检索：跨会话的项目决策、已经踩过并修好的坑、用户偏好、各项目当前状态。" +
             "当用户提到以前的工作、或你需要确认某件事是否已经定过、是否踩过某个坑、用户的偏好是什么时调用。" +
             "默认搜索当前项目及全局。每条结果一行，行首是条目 id，后面是「类型 · 项目（含任务主题）· 日期 · 可信度」和结论；" +
-            "query 可以是整句中文（超过 6 字会按二元组展开），也可以用空格分词；整句查询按相关度排序，短关键词按当前项目与时间排。" +
+            "query 可以是整句中文（超过 6 字会按二元组展开），也可以用空格分词；整句查询与多关键词按相关度排序，单个短关键词按当前项目与时间排。" +
+            "可按 topic/topicId 精确过滤某个主题（如「记忆系统-体验问题」）；查询词本身是主题名时会优先命中该主题下的条目。" +
             "这个 id 可以直接传给 memory_read 取全文。需要明确查其他项目时传 allProjects。" +
             "未命中只代表本次检索没有找到；不可用时无法确认。候选尚未经核实，不能当作既定事实。",
           parameters: {
@@ -2430,6 +2438,14 @@ export function apply(ctx, config) {
                 type: "string",
                 description: "限定真实项目名，例如 dsh-siyuan-notes。省略时搜索当前工作区适用项目与全局；跨工作区必须明确传 allProjects。",
               },
+              topic: {
+                type: "string",
+                description: "限定主题名（例如「记忆系统-体验问题」）；按规范化主题名精确匹配，大小写/空格/下划线/连字符不敏感。省略则不限主题。",
+              },
+              topicId: {
+                type: "string",
+                description: "限定主题 id（memory_read 返回的 topicId）；与 topic 同时给时以 id 优先。",
+              },
               allProjects: { type: "boolean", description: "明确需要跨项目检索或查找未迁移旧记忆时设 true。" },
               status: { type: "string", enum: ["active", "candidate", "superseded", "revoked"] },
               limit: {
@@ -2443,7 +2459,7 @@ export function apply(ctx, config) {
           },
           output: { schema: textOutput.schema, render: searchRender },
           execute: async (args, execution) => {
-            const invalid = rejectUnknownArgs("memory_search", args, ["query", "type", "project", "allProjects", "status", "limit"]);
+            const invalid = rejectUnknownArgs("memory_search", args, ["query", "type", "project", "topic", "topicId", "allProjects", "status", "limit"]);
             if (invalid) return invalid;
             const result = await memory.search({
               query: args?.query,
@@ -2451,6 +2467,8 @@ export function apply(ctx, config) {
               scope: args?.allProjects === true ? undefined : await memorySessions.scope(execution?.agent),
               type: args?.type,
               project: args?.project,
+              topic: args?.topic,
+              topicId: args?.topicId,
               limit: args?.limit,
             });
             if (result.ok !== true) return { ok: false, error: result.error };

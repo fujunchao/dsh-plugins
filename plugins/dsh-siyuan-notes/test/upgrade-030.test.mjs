@@ -110,8 +110,10 @@ test("0.3.0: 渲染内嵌会话时 retain 带 conversation 子要素", () => {
   );
 });
 
-test("0.4.0-rc.2: package.json 声明 ^0.4.0-rc.2 且版本升到 0.2.5", () => {
+test("0.4.0-rc.2: package.json 声明 ^0.4.0-rc.2 且版本不低于 0.2.5", () => {
   const manifest = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.equal(manifest.engines.dsh, "^0.4.0-rc.2");
-  assert.equal(manifest.version, "0.2.5");
+  // 不锁死补丁号：每次发版都要改一次测试只会让人把它当噪声（2026-12-30 发 0.2.6 时改）。
+  const [major, minor, patch] = String(manifest.version).split(".").map(Number);
+  assert.ok(major > 0 || minor > 2 || (minor === 2 && patch >= 5), `版本应不低于 0.2.5，实际 ${manifest.version}`);
 });

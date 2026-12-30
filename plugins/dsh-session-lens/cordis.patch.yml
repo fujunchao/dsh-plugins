@@ -7,11 +7,13 @@
 #   redactSecrets          外来内容里的凭据是否打码（默认 true；关掉等于让秘密自由进上下文）
 #   maxReadBytes           单次 session_read 的正文预算，UTF-8 字节（默认 65536）
 #   maxFindResults         一次 session_find 最多返回多少个会话命中（默认 10）
+#   maxGrepResults         一次 session_grep 最多展示多少个命中会话（默认 10）
+#   maxGrepScanSessions    session_grep 跨会话扫描预算，按最近创建往前扫（默认 20；更早的用 offset 翻页）
 #   includeSubagentsDefault session_find 是否默认下钻子会话（默认 false；子会话约占总量一半）
 #   maxProjects            一次 session_projects 最多列多少个项目（默认 40）
 #   maxSessionsPerProject  单个项目最多列多少个会话（默认 12）
 #   maxOutlineLines        大纲单次最多多少行（默认 120；超了按步→叙述段→轮次降级）
-#   searchTimeoutMs        session_find 的协作式超时（默认 30000）
+#   searchTimeoutMs        session_find / session_grep 的协作式超时（默认 30000）
 - insert:
     - id: session-lens
       name: 'dsh-session-lens'

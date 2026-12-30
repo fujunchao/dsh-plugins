@@ -74,6 +74,18 @@ test("工具描述的第一句就写清作用域边界", () => {
   assert.ok(tools.get("session_read").description.includes("any session") || tools.get("session_read").description.includes("including sessions from other projects"));
 });
 
+test("limit 的 schema 注入配置上限，session_grep 另有 offset 翻页参数", () => {
+  const { ctx, tools } = createPluginContext();
+  apply(ctx, { maxGrepResults: 7, maxFindResults: 5 });
+  const grepLimit = tools.get("session_grep").parameters.properties.limit;
+  assert.equal(grepLimit.minimum, 1);
+  assert.equal(grepLimit.maximum, 7);
+  assert.ok(/clamped/i.test(grepLimit.description), grepLimit.description);
+  assert.equal(tools.get("session_grep").parameters.properties.offset.minimum, 0);
+  assert.equal(tools.get("session_find").parameters.properties.limit.maximum, 5);
+  assert.equal(tools.get("session_find").parameters.properties.offset, undefined);
+});
+
 test("描述如实区分 FTS 与字面子串：不把 session_find 说成 substring scan", () => {
   const { ctx, tools } = createPluginContext();
   apply(ctx, {});
