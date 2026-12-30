@@ -5,7 +5,7 @@
 ## 做什么
 
 - 在**插件页 → 项目模式 → 配置**里，每个项目一行，选一个模式，改动立即保存。
-- 在已配置的项目里**新建**会话时，插件在第一条消息发出前把该会话切到项目指定的模式。
+- 在已配置的项目里**新建**会话时，插件在第一条消息发出前把该会话切到项目指定的模式；「新会话」复用工作区里已有的空白会话时同样生效。
 - 没配置映射的项目、以及任何失败情况（模式不存在、模式加载失败、宿主不支持……），都**回退到 DSH 全局默认模式**，绝不阻断会话创建。
 - 会话里仍可手动切换模式；插件只在创建时出手一次，不会改回。
 - **调用方显式指定的模式优先**：官方「创建插件」「创建预设」等入口会以 `agentPreset: 'cordis'` 创建会话，这种显式请求不会被项目映射覆盖（记录为「已跳过：保留调用方显式指定的模式」）。
@@ -67,17 +67,14 @@ https://fujunchao.github.io/dsh-plugins/index.json
 
 ## 机制
 
-1. 监听宿主的 `agent/created` 事件（serial 且被 await，发生在会话创建 resolve 前、第一条消息前）。
-2. 只处理真正新建的根会话：`source === 'startup'`、非子代理、非 seeded。
-3. 解析项目：
-   - 优先 `workspaceRegistry.resolveBySession(session.id)`；
-   - 否则用会话目录（`workingDirectory.get(session)`，退回 `session.header.cwd`）→ `workspaceRegistry.resolveByPath(cwd)` 匹配项目主目录。
-   - 实测新会话在 `agent/created` 时尚未挂到工作区（session controller 在 `agents.createSession` 返回后才 `attachSession`），所以正常新建走的是「按项目目录」；`resolveBySession` 覆盖工作区已归属的场景（例如复用空白会话）。
-4. 查 `mappings[workspaceId]`；没有就什么也不做（跟随全局默认）。
-5. 显式指定的模式优先：`header.agentPreset` 有值且不等于全局默认（`agentPresets.defaultId`）时，视为调用方显式请求（如「创建插件」入口传 `cordis`），保留它、不套用项目映射，记一条 `skipped: "explicit-preset"`。局限：显式请求恰好等于全局默认时无法与「未指定」区分（header 只存最终值）。
-6. 校验目标模式仍在名册且没有激活失败；不通过就记失败原因并回退。
-7. 调 `agentPresets.select(agent, presetId)`：与原生「首轮前在界面切换模式」同一条 API，重挂载预设并追加 `agent-preset/selected` 事件。
-8. 任何异常都被捕获并降级，`agent/created` 监听器绝不向宿主抛错（listener 抛错会让会话创建失败）。
+DSH 的「新会话」会复用工作区里已有的空白会话：复用内存中的 Agent 时不触发 `agent/created`，复用持久化空白会话时 `agent/created` 的 `source` 是 `resume`。只靠 `agent/created` 会漏掉这两条路径，所以插件从两个入口配合：
+
+1. **新建会话入口（主路径）**：包装宿主 `sessionController.create`（客户端 `sessions.create` 的唯一入口）。请求没有显式 `agentPreset` 时，解析项目（`workspaceId` 直接查 `workspaceRegistry.get`；只有 `cwd` 时走 `resolveByPath`）、查 `mappings[workspaceId]`、校验目标模式仍在名册且未加载失败，然后把映射值作为显式 `agentPreset` 交给 Host。Host 的 `composeAgent` / `reuseLive` / `reuseSetup` 会以它组装或切换会话——新建、复用内存空白、复用持久化空白都覆盖。请求已显式带 `agentPreset`（如「创建插件」「创建预设」入口传 `cordis`）时原样放行，调用方优先。解析/校验失败或任何异常都按原请求放行，由 Host 回退全局默认，不阻断创建。
+2. **`agent/created` 钩子（兜底）**：处理不经过 `sessionController.create` 的创建路径（CLI、SDK、其它 Host API）。只处理真正新建的根会话：`source === 'startup'`、非子代理、非 seeded。解析项目优先 `workspaceRegistry.resolveBySession(session.id)`，否则用会话目录（`workingDirectory.get(session)`，退回 `session.header.cwd`）→ `resolveByPath(cwd)`。查映射、校验名册、调 `agentPresets.select(agent, presetId)`，任何异常都吞掉并记入 `lastApply`。`header.agentPreset` 有值且不等于全局默认、也不等于映射目标时，视为调用方显式请求，保留它并记 `skipped: "explicit-preset"`；等于映射目标时说明是本插件在 `create` 入口注入的（或调用方恰好指定了同一目标），继续按映射处理。
+3. 只监听新建会话请求，不监听用户手动切换，所以会话里把模式手动改回 `ptc` 不会被改回；用户手动选择任意模式仍然生效。
+4. 两种入口的成功/失败都会写 `lastApply`，配置页的「最近一次自动应用」对复用路径同样可见。
+
+详见 [docs/adr/0004-new-session-create-entry-injection.md](docs/adr/0004-new-session-create-entry-injection.md)。
 
 ## 测试
 
@@ -85,7 +82,7 @@ https://fujunchao.github.io/dsh-plugins/index.json
 node --test
 ```
 
-零依赖单测（55 条：state 12 / hooks 21 / routes 17 / client 5）覆盖：状态读写/损坏降级/结构异常/原子写；资格过滤矩阵（startup / resume / seeded / subagent / clear / compact）；项目解析（按会话 / 按目录 / header.cwd 优先 / 部署默认目录不误用 / 无匹配 / 目录不存在）；映射命中与未命中；显式指定的模式被保留；模式不存在 / 加载失败；`select` 抛错；监听器永不 reject；路由的读取、保存、类型校验、孤儿映射、服务缺席、损坏状态文件、超大请求体 413；客户端注册、中英文字典、请求封装与预设显示名。
+零依赖单测（63 条：state 12 / hooks 21 / routes 17 / client 5 / 新建会话 8）覆盖：状态读写/损坏降级/结构异常/原子写；资格过滤矩阵（startup / resume / seeded / subagent / clear / compact）；项目解析（按会话 / 按目录 / header.cwd 优先 / 部署默认目录不误用 / 无匹配 / 目录不存在）；映射命中与未命中；显式指定的模式被保留；模式不存在 / 加载失败；`select` 抛错；监听器永不 reject；**新建会话复用空白会话时按映射切到目标模式、新建会话不被记为「显式指定跳过」、只给 cwd 的请求按目录解析、失效映射回退并记录、卸载恢复原始 `sessionController.create`**；路由的读取、保存、类型校验、孤儿映射、服务缺席、损坏状态文件、超大请求体 413；客户端注册、中英文字典、请求封装与预设显示名。
 
 ## 文档
 
@@ -93,3 +90,4 @@ node --test
 - [docs/adr/0001-project-mode-via-agent-created-and-preset-select.md](docs/adr/0001-project-mode-via-agent-created-and-preset-select.md)
 - [docs/adr/0002-project-key-is-workspace-id.md](docs/adr/0002-project-key-is-workspace-id.md)
 - [docs/adr/0003-ui-on-plugin-row-config-slot.md](docs/adr/0003-ui-on-plugin-row-config-slot.md)
+- [docs/adr/0004-new-session-create-entry-injection.md](docs/adr/0004-new-session-create-entry-injection.md)

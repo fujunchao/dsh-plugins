@@ -2,8 +2,9 @@
  * dsh-project-mode —— 项目模式
  *
  * 一件事：为侧边栏的每个「项目」（工作区）指定新建会话默认使用的 Agent 预设。
- *   - 新建会话创建时（`agent/created` 钩子，早于首轮）按项目查映射，调
- *     `agentPresets.select(agent, presetId)` 切到目标预设；
+ *   - 新建会话请求（`sessionController.create`）缺省 `agentPreset` 时，把项目映射
+ *     作为显式 `agentPreset` 交给 Host：新建、复用空白会话都按项目模式创建；
+ *   - `agent/created` 钩子兜底不经过 `sessionController.create` 的创建路径；
  *   - 未配置的项目、以及任何失败，都回退到 DSH 全局默认模式；
  *   - 不写全局默认、不锁定会话、不干预恢复 / 分叉 / 子代理会话。
  *
@@ -12,6 +13,7 @@
  */
 import { createStore } from './state.js'
 import { installHooks } from './hooks.js'
+import { installCreateInterceptor } from './session-create.js'
 import { createRoutes, ROUTE_PREFIX } from './routes.js'
 
 export const name = 'project-mode'
@@ -30,6 +32,18 @@ export function apply(ctx) {
   if (warning !== null) logger?.warn?.(`project-mode: ${warning}`)
 
   ctx.effect(() => installHooks({ ctx, store, logger }), 'project-mode: hooks')
+
+  // 新建会话请求入口：把项目映射作为显式 agentPreset 交给 Host，覆盖「复用
+  // 空白会话」的两条路径（不触发 agent/created / source=resume）。见
+  // docs/adr/0004。sessionController 在无 Web 的组合里可能缺席，此时只是不装。
+  ctx.effect(
+    () =>
+      ctx.inject(['sessionController'], (sessionCtx) => {
+        const controller = sessionCtx.get?.('sessionController') ?? sessionCtx.sessionController
+        return installCreateInterceptor({ ctx: sessionCtx, store, logger, controller })
+      }),
+    'project-mode: new-session preset injection',
+  )
 
   ctx.effect(() => {
     const webServer = ctx.webServer

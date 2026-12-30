@@ -164,9 +164,12 @@ export function installHooks({ ctx, store, logger }) {
       // header.agentPreset 是「请求的预设 ?? 全局默认」，所以只有它不同于全局默认时
       // 才能判定为显式指定；此时不覆盖，只记一条「已跳过」的诊断。
       // 局限：显式请求恰好等于全局默认时无法与「未指定」区分（header 只存最终值）。
+      // 例外：`requested === presetId` 说明 sessionController.create 入口已经把我们
+      // 自己的项目映射注入成显式 agentPreset（见 session-create.js），不是调用方
+      // 的显式选择；此时继续走下面的校验与 select（已是目标模式时 select 会直接返回）。
       const defaultId = typeof presets.defaultId === 'string' && presets.defaultId.length > 0 ? presets.defaultId : null
       const requested = typeof header?.agentPreset === 'string' && header.agentPreset.length > 0 ? header.agentPreset : null
-      if (requested !== null && requested !== defaultId) {
+      if (requested !== null && requested !== defaultId && requested !== presetId) {
         report({
           ...base,
           preset: requested,

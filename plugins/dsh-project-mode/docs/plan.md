@@ -1,8 +1,8 @@
 # dsh-project-mode「项目模式」实施方案与验收记录
 
-- 版本：0.1.0
+- 版本：0.1.1
 - 日期：2026-12-30
-- 状态：已实现、已装进本机 profile 真机验收、待发布市场
+- 状态：0.1.0 已发布；0.1.1 修复「新会话复用空白会话时回到全局默认 ptc」并已真机验收、待发布
 - 结论：新开独立插件 `dsh-project-mode`，不并入现有插件；「模式」= Agent 预设（标准模式 / 聊天模式 / PTC 模式 / 极简模式 / 创造模式，以及自定义预设）。
 
 ## 1. 目标与边界
@@ -87,3 +87,25 @@
 2. 空会话（未发首条消息）在 `agent/created` 写入的 `agent-preset/selected` 依赖会话日志 checkpoint 落盘；重启后重开该空白会话会重新套用映射。
 3. 映射预设被删除/激活失败时，配置页会标红并在下次新建会话时回退全局默认（`lastApply.ok=false` 带原因）。
 4. 两个工作区共享同一主目录时：按工作区 id 区分不歧义；只有 `resolveBySession` 未命中且退到目录匹配时，取 `resolveByPath` 返回的第一个工作区。
+
+## 8. 0.1.1 修复：新会话复用空白会话时落回 ptc
+
+### 现象与根因
+
+用户把 cz 项目映射到「创造模式（cordis）」，点「新会话」后模式按钮仍显示全局默认「PTC 模式（ptc）」，手动切回创造模式后再次点「新会话」又变回 ptc；`lastApply` 停留在更早一次新建会话的 `chat`。
+
+根因是 DSH 0.4.0-rc.2 的「新会话」会复用工作区里已有的空白会话（`uiWorkspace` 先找到空白会话，再带它的 `sessionId` 调 `sessions.create`），而旧插件只在 `agent/created` 且 `source === 'startup'` 时出手：
+
+- 复用仍在内存里的空白 Agent：Host 走 `reuseLive`，直接 `agentPresets.select(agent, 请求的 preset ?? 全局默认)`，**不触发 `agent/created`**；
+- 复用已持久化的空白会话：Host 走 `agents.resume`，`agent/created` 的 `source` 是 `resume`，被资格过滤排除，且 `reuseSetup` 把记录切到全局默认。
+
+两条路径都会把空白会话切回 `ptc`，项目映射完全没机会生效。会话 `session-aaf81166-8b60-43cf-bfe3-8b4a696e427e` 的日志实测：`agent-preset/selected` 依次为 `chat`（首次新建时插件套用）→ `standard`（手动切换）→ `ptc`（点新会话复用）→ `cordis`（手动切回）→ `ptc`（再点新会话）→ `cordis` …，与用户描述完全一致；`lastApply` 只在首次 `agent/created` 时写过，之后的复用不再触发。
+
+### 修复
+
+在宿主 `sessionController.create` 入口（客户端 `sessions.create` 的唯一入口）包装一层：请求缺省 `agentPreset` 时解析项目（`workspaceId` 或 `cwd → resolveByPath`）、查映射、校验目标模式仍在名册且未加载失败，然后把映射值作为显式 `agentPreset` 交给 Host。Host 的 `composeAgent` / `reuseLive` / `reuseSetup` 会以它组装或切换会话，新建、复用内存空白、复用持久化空白三条路径都覆盖；请求已显式带 `agentPreset` 时原样放行（调用方优先）。原 `agent/created` 钩子保留，兜底不经过 `sessionController.create` 的创建路径；`header.agentPreset === 映射目标` 时不再误记为 `skipped: "explicit-preset"`。详见 [ADR 0004](adr/0004-new-session-create-entry-injection.md)。
+
+### 验证
+
+- 单测：`node --test` 63 条全绿（新增 8 条新建会话入口用例：复用空白会话切到映射模式、新建会话不记为显式跳过、调用方显式优先、未映射跟随默认、模式不存在/加载失败回退并记录、cwd-only 按目录解析、卸载恢复原始 `create`）。
+- 真机（desktop profile，DSH 0.4.0-rc.2）：重载插件后，在 cz 项目点「新会话」，模式按钮直接显示「创造模式」；`~/.dsh/project-mode.json` 的 `lastApply` 更新为 `preset: "cordis"`、`ok: true`、`resolvedBy: "directory"`。再次点「新会话」仍为「创造模式」；会话内手动切到其它模式后不会被改回。

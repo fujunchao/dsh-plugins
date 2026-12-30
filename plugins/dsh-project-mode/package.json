@@ -1,6 +1,6 @@
 {
   "name": "dsh-project-mode",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "项目模式：为每个项目（工作区）指定新建会话默认使用的 Agent 预设，未配置的项目跟随全局默认。",
   "keywords": [
     "dsh",
