@@ -8,6 +8,7 @@
 - 在已配置的项目里**新建**会话时，插件在第一条消息发出前把该会话切到项目指定的模式。
 - 没配置映射的项目、以及任何失败情况（模式不存在、模式加载失败、宿主不支持……），都**回退到 DSH 全局默认模式**，绝不阻断会话创建。
 - 会话里仍可手动切换模式；插件只在创建时出手一次，不会改回。
+- **调用方显式指定的模式优先**：官方「创建插件」「创建预设」等入口会以 `agentPreset: 'cordis'` 创建会话，这种显式请求不会被项目映射覆盖（记录为「已跳过：保留调用方显式指定的模式」）。
 
 ## 不做什么
 
@@ -24,7 +25,7 @@
 https://fujunchao.github.io/dsh-plugins/index.json
 ```
 
-或在本机用插件管理器把工作目录 `link:` 安装。装好后**重启一次 DSH** 让宿主半生效；客户端半随后在插件页出现。
+或在本机用插件管理器把工作目录 `link:` 安装。装好后宿主半即热加载生效；若插件页看不到「项目模式」入口，重启一次 DSH 即可。
 
 ## 配置页
 
@@ -54,6 +55,7 @@ https://fujunchao.github.io/dsh-plugins/index.json
       "preset": "chat",
       "presetName": "chat",
       "resolvedBy": "directory",
+      "skipped": null,
       "ok": true,
       "error": null
     }
@@ -72,9 +74,10 @@ https://fujunchao.github.io/dsh-plugins/index.json
    - 否则用会话目录（`workingDirectory.get(session)`，退回 `session.header.cwd`）→ `workspaceRegistry.resolveByPath(cwd)` 匹配项目主目录。
    - 实测新会话在 `agent/created` 时尚未挂到工作区（session controller 在 `agents.createSession` 返回后才 `attachSession`），所以正常新建走的是「按项目目录」；`resolveBySession` 覆盖工作区已归属的场景（例如复用空白会话）。
 4. 查 `mappings[workspaceId]`；没有就什么也不做（跟随全局默认）。
-5. 校验目标模式仍在名册且没有激活失败；不通过就记失败原因并回退。
-6. 调 `agentPresets.select(agent, presetId)`：与原生「首轮前在界面切换模式」同一条 API，重挂载预设并追加 `agent-preset/selected` 事件。
-7. 任何异常都被捕获并降级，`agent/created` 监听器绝不向宿主抛错（listener 抛错会让会话创建失败）。
+5. 显式指定的模式优先：`header.agentPreset` 有值且不等于全局默认（`agentPresets.defaultId`）时，视为调用方显式请求（如「创建插件」入口传 `cordis`），保留它、不套用项目映射，记一条 `skipped: "explicit-preset"`。局限：显式请求恰好等于全局默认时无法与「未指定」区分（header 只存最终值）。
+6. 校验目标模式仍在名册且没有激活失败；不通过就记失败原因并回退。
+7. 调 `agentPresets.select(agent, presetId)`：与原生「首轮前在界面切换模式」同一条 API，重挂载预设并追加 `agent-preset/selected` 事件。
+8. 任何异常都被捕获并降级，`agent/created` 监听器绝不向宿主抛错（listener 抛错会让会话创建失败）。
 
 ## 测试
 
@@ -82,7 +85,7 @@ https://fujunchao.github.io/dsh-plugins/index.json
 node --test
 ```
 
-零依赖单测覆盖：状态读写/损坏降级/原子写；资格过滤矩阵（startup / resume / seeded / subagent / clear / compact）；项目解析（按会话 / 按目录 / 无匹配 / 目录不存在）；映射命中与未命中；模式不存在 / 加载失败；`select` 抛错；监听器永不 reject；路由的读取、保存、校验、孤儿映射、服务缺席、损坏状态文件；客户端注册、中英文字典、请求封装与预设显示名。
+零依赖单测（55 条：state 12 / hooks 21 / routes 17 / client 5）覆盖：状态读写/损坏降级/结构异常/原子写；资格过滤矩阵（startup / resume / seeded / subagent / clear / compact）；项目解析（按会话 / 按目录 / header.cwd 优先 / 部署默认目录不误用 / 无匹配 / 目录不存在）；映射命中与未命中；显式指定的模式被保留；模式不存在 / 加载失败；`select` 抛错；监听器永不 reject；路由的读取、保存、类型校验、孤儿映射、服务缺席、损坏状态文件、超大请求体 413；客户端注册、中英文字典、请求封装与预设显示名。
 
 ## 文档
 

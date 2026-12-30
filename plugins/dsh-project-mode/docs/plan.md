@@ -39,10 +39,11 @@
   1. 资格过滤：`source === 'startup'`、非子代理、非 seeded；
   2. 解析项目：`resolveBySession` → 否则 `cwd → resolveByPath`；
   3. 查映射；无 → 不干预；
-  4. 校验预设仍在名册且未 broken；否则记失败并回退；
-  5. `agentPresets.select(agent, presetId)`；捕获所有异常；
-  6. 记录 `lastApply`（成功/失败、原因、`resolvedBy`）；
-  7. 任何路径都不向宿主抛错。
+  4. 显式指定的模式优先：`header.agentPreset` 有值且不等于全局默认（`agentPresets.defaultId`）时保留它、不套用映射，记 `skipped: "explicit-preset"`（覆盖「创建插件」「创建预设」等官方入口）；
+  5. 校验预设仍在名册且未 broken；否则记失败并回退；
+  6. `agentPresets.select(agent, presetId)`；捕获所有异常；
+  7. 记录 `lastApply`（成功/失败、原因、`resolvedBy`、`skipped`）；
+  8. 任何路径都不向宿主抛错。
 - `routes.js`：`/project-mode/state`（读取）、`/project-mode/mapping`（PUT 保存 / DELETE 删除）；校验工作区存在、预设存在且未 broken；删除（含孤儿映射）不要求工作区存在。
 
 ## 4. 客户端半（`lib/client.js`）
@@ -54,9 +55,11 @@
 
 ## 5. 测试
 
-`node --test`：45 条，全绿（state 10 / hooks 16 / routes 15 / client 4）。
+`node --test`：55 条，全绿（state 12 / hooks 21 / routes 17 / client 5）。
 
-覆盖：状态读写/损坏降级/原子写；资格过滤矩阵（startup / resume / seeded / subagent / clear / compact）；项目解析（按会话 / 按目录 / 无匹配 / 目录不存在 / 服务缺席）；映射命中与未命中；预设不存在 / 加载失败；`select` 抛 locked / 任意异常；监听器永不 reject；路由的读取、保存、校验、删除、孤儿映射、损坏状态文件、服务缺席；客户端注册、中英文键一致、`t()` 键齐全、请求封装、预设显示名。
+覆盖：状态读写/损坏降级/结构异常/原子写；资格过滤矩阵（startup / resume / seeded / subagent / clear / compact）；项目解析（按会话 / 按目录 / header.cwd 优先 / 部署默认目录不误用 / 无匹配 / 目录不存在 / 服务缺席）；映射命中与未命中；显式指定的模式被保留；预设不存在 / 加载失败；`select` 抛 locked / 任意异常；监听器永不 reject；路由的读取、保存、类型校验（presetId 必须是字符串或 null、请求体必须是对象）、超大请求体 413、删除、孤儿映射、损坏状态文件、服务缺席；客户端注册、中英文键一致、`t()` 键齐全、请求封装、预设显示名。
+
+独立复核（只读 subagent）发现 1 个中等问题与 8 个低项，均已修复：显式请求的预设被映射覆盖（中）；非字符串 presetId 被当成删除、null 请求体 500、超大请求体连接被重置、刷新与保存竞态、保存期间下拉闪回、状态文件顶层结构异常无告警、文档计数与英文描述超长（低）。另把项目解析改为 `header.cwd` 优先，避免 `workingDirectory.get()` 在无 cwd 会话上返回部署默认目录造成误匹配。
 
 ## 6. 真机验收（2026-12-30，desktop profile，DSH 0.4.0-rc.2）
 
